@@ -1,0 +1,85 @@
+# Debugging DuckStreams in AnymeX
+
+DuckStreams does not print manifest URLs, API keys, or TorBox tokens. Do not add logging that exposes them, and do not paste a manifest URL into a bug report.
+
+## 1. Capture useful logs
+
+Connect the device with ADB, reproduce the problem, then capture:
+
+```bash
+adb logcat -c
+adb logcat -s AnymeX_Hoster RuntimeBridge AndroidRuntime
+```
+
+If AnymeX uses a different process name, capture everything and filter later:
+
+```bash
+adb logcat > duckstreams-logcat.txt
+```
+
+Before sharing a log, search it for `manifest`, `token`, `torbox`, and your addon hostname, and remove any matching lines. Never share a full manifest URL: it can contain your TorBox API key.
+
+## 2. Check the common cases
+
+### Repository does not appear
+
+- The AnymeX repository URL must be the raw `index.min.json` URL, not a GitHub page URL.
+- The URL must use the `repo` branch.
+- Open the URL in a browser first. It must return a JSON array beginning with `[`.
+- Re-run **Release DuckStreams** and check that both the build and publish jobs are green.
+
+### Search or posters are missing
+
+- Confirm the metadata manifest URL ends in `/manifest.json`.
+- Leave the metadata field empty to use Cinemeta.
+- Search for a plain title such as `Inception` or `The Mentalist`; punctuation-heavy searches can return fewer results.
+- Confirm the device can reach both your addon and `v3-cinemeta.strem.io`.
+
+### Seasons or episodes are missing
+
+- Open the title's details page once so metadata can load.
+- Cinemeta is used automatically if the configured metadata addon returns no `videos`.
+- Specials / season 0 are intentionally skipped.
+- Expected episode names look like `S01E02 - Episode Title`.
+
+### Playback says no direct streams were found
+
+This is the expected Phase 1 error when the addon returns only magnets or TorrServer links.
+
+- Confirm the stream addon is configured with TorBox and returns cached/direct links.
+- Confirm the addon manifest lists the `stream` resource for the title's type (`movie` or `series`).
+- Check the addon directly with its `/stream/...` endpoint if you can do so without exposing credentials.
+- Phase 1 uses the first stream manifest only. A broken second manifest does not affect playback, but the first one must work.
+
+### A manifest URL is rejected
+
+- The URL must be `https://.../manifest.json` or `stremio://.../manifest.json`.
+- `http://` is not accepted for addon manifests.
+- Remove spaces, quotes, and line wrapping around the pasted URL.
+
+## 3. Report a problem without leaking secrets
+
+Include:
+
+- AnymeX version and device/Android version.
+- Title, media type (movie or series), season, and episode.
+- The exact on-screen error.
+- Whether Cinemeta or a custom metadata addon was configured.
+- Relevant `AnymeX_Hoster` or `RuntimeBridge` lines **after redacting URLs, tokens, and hostnames**.
+
+Do not include:
+
+- The manifest URL or any part of its query string.
+- TorBox API keys, addon configuration URLs, or playback URLs.
+- Your keystore or GitHub Actions secrets.
+
+## 4. Phase 1 scope
+
+Phase 1 intentionally does not include:
+
+- multiple stream addons or parallel merging,
+- subtitle addons,
+- magnet or TorrServer playback,
+- filters, catalogs, or specials.
+
+If a problem is in one of those areas, it is outside Phase 1 and should wait until Phase 1 acceptance testing is complete.

@@ -140,7 +140,7 @@ abstract class DuckStreams : Source() {
 
                     SAnime.create().apply {
                         title = meta.name.ifBlank { meta.id }
-                        url = "$type|${meta.id}"
+                        this.url = "$type|${meta.id}"
                         thumbnail_url = meta.poster
                         description = meta.releaseInfo
                         fetch_type = FetchType.Episodes
@@ -285,7 +285,7 @@ abstract class DuckStreams : Source() {
         val media = parseMediaUrl(episode.url)
             ?: throw IllegalStateException("This episode has no playable stream id.")
 
-        if (streamUrls.isBlank()) {
+        if (preferences.streamUrls.isBlank()) {
             throw IllegalStateException("Set your Duck Streams manifest URL in DuckStreams settings.")
         }
 
@@ -424,7 +424,7 @@ abstract class DuckStreams : Source() {
 
     // ============================= Utilities =============================
 
-    private fun metadataManifestUrl(): String = normalizeManifestUrl(metaManifest) ?: CINEMETA_MANIFEST
+    private fun metadataManifestUrl(): String = normalizeManifestUrl(preferences.metaManifest) ?: CINEMETA_MANIFEST
 
     private fun normalizeManifestUrl(raw: String): String? {
         val trimmed = raw.trim()

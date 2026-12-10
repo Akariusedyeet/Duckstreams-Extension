@@ -1,0 +1,65 @@
+name: Release DuckStreams
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | base64 -d > signingkey.jks
+      - name: Build
+        env:
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :src:all:duckstreams:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duckstreams-release
+          path: |
+            src/all/duckstreams/**/*.apk
+            src/all/duckstreams/**/build/keiyoushi-source-info.json
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: repo
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: duckstreams-release
+          path: apk
+      - name: Publish repository
+        run: |
+          set -euo pipefail
+          APK="$(find apk -name '*.apk' | head -n1)"
+          INFO="$(find apk -name 'keiyoushi-source-info.json' | head -n1)"
+          cp "$APK" repo/duckstreams.apk
+          jq -n --arg v "$(jq -r .versionName "$INFO")" \
+                --argjson c "$(jq -r .versionCode "$INFO")" \
+                --arg id "$(jq -r '.sources[0].id' "$INFO")" \
+            '[{"name":"Aniyomi: DuckStreams","pkg":"eu.kanade.tachiyomi.animeextension.all.duckstreams","apk":"duckstreams.apk","lang":"all","code":$c,"version":$v,"nsfw":0,"torrent":1,"sources":[{"name":"DuckStreams","lang":"all","id":$id,"baseUrl":"https://duck-tools.pages.dev"}]}]' > repo/index.min.json
+          cd repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add duckstreams.apk index.min.json
+          git diff --cached --quiet || { git commit -m "Update DuckStreams"; git push origin HEAD:repo; }

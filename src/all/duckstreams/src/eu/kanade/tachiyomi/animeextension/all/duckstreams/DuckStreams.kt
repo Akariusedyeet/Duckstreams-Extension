@@ -467,7 +467,7 @@ abstract class DuckStreams : Source() {
             2 -> parts[0] * 60 + parts[1]
             3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
             else -> null
-        }.takeIf { it > 0 }
+        }?.takeIf { it > 0 }
     }
 
     private fun detectResolutionLabel(text: String): String? = RESOLUTION_REGEX.findAll(text)

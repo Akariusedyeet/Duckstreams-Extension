@@ -9,11 +9,13 @@ import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonResourc
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.CatalogDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ExtraType
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ManifestDto
+import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.SubtitleResultDto
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
 import keiyoushi.utils.Source
@@ -364,7 +366,8 @@ abstract class DuckStreams : Source() {
 
         val unique = dedupe(candidates)
             .sortedWith(
-                compareByDescending<StreamCandidate> { it.resolution }
+                compareByDescending<StreamCandidate> { it.video.preferred }
+                    .thenByDescending { it.resolution }
                     .thenByDescending { it.bitrateMbps ?: 0.0 }
                     .thenByDescending { it.sizeBytes ?: 0L },
             )
@@ -374,7 +377,40 @@ abstract class DuckStreams : Source() {
             throw IllegalStateException(NO_DIRECT_LINKS_ERROR)
         }
 
-        return unique.map { it.video }
+        val subtitles = fetchSubtitles(addons, media, preferences.preferredLanguage)
+        return unique.map { it.video.copy(subtitleTracks = subtitles) }
+    }
+
+    private suspend fun fetchSubtitles(addons: List<AddonDto>, media: MediaUrl, language: String): List<Track> {
+        val tracks = mutableListOf<Track>()
+        for (addon in addons) {
+            if (!addon.manifest.supports(AddonResource.SUBTITLES, media.type, media.streamId)) continue
+
+            val url = addon.getTransportUrl().newBuilder()
+                .addPathSegment("subtitles")
+                .addPathSegment(media.type)
+                .addPathSegment("${media.streamId}.json")
+                .build()
+
+            try {
+                val subtitles = client.get(url, headers).parseAs<SubtitleResultDto>().subtitles
+                subtitles.mapNotNullTo(tracks) { subtitle ->
+                    val subtitleUrl = subtitle.url.toHttpUrlOrNull()?.takeIf {
+                        it.scheme == "https" || it.scheme == "http"
+                    } ?: return@mapNotNullTo null
+                    subtitle.lang.takeIf { it.isNotBlank() }?.let {
+                        Track(subtitleUrl.toString(), it)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A subtitle addon can fail without making a playable stream unavailable.
+            }
+        }
+
+        return tracks.distinctBy { it.url to it.lang.lowercase(Locale.US) }
+            .sortedBy { if (it.lang.matchesLanguage(language)) 0 else 1 }
     }
 
     private suspend fun fetchStreams(addon: AddonDto, media: MediaUrl): List<StreamDto> {
@@ -401,6 +437,7 @@ abstract class DuckStreams : Source() {
         } ?: return null
 
         val streamText = listOfNotNull(name, title, description, behaviorHints?.filename).joinToString(" ")
+        val preferredLanguage = preferences.preferredLanguage
         val resolutionLabel = sequenceOf(
             quality?.asText(),
             behaviorHints?.filename,
@@ -428,13 +465,26 @@ abstract class DuckStreams : Source() {
             val value = it.groupValues[1].toDoubleOrNull() ?: return@let null
             if (it.groupValues[2].startsWith("k", ignoreCase = true)) value / 1_000.0 else value
         }
+        val sourceLabel = name?.trim()?.takeIf {
+            it.isNotBlank() &&
+                !it.equals(addonName, ignoreCase = true) &&
+                detectResolutionLabel(it) == null &&
+                FORMAT_REGEX.find(it) == null
+        }
+        val qualityLabel = resolutionLabel?.let(::toDisplayQuality)
         val bitrateLabel = bitrateMbps?.let { String.format(Locale.US, "%.1f Mbps", it) }
+        val formatLabel = FORMAT_REGEX.find(streamText)?.groupValues?.get(1)?.uppercase(Locale.US)
+            ?: videoUrl.toHttpUrlOrNull()?.encodedPath?.substringAfterLast('.', "")
+                ?.takeIf { it.matches(FORMAT_EXTENSION_REGEX) }
+                ?.uppercase(Locale.US)
         val videoTitle = listOfNotNull(
-            resolutionLabel,
+            sourceLabel,
+            qualityLabel,
             bitrateLabel,
             sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
+            formatLabel,
             addonName.takeIf { it.isNotBlank() },
-        ).joinToString(" • ")
+        ).joinToString(" • ").ifBlank { "Video" }
 
         val videoHeaders = try {
             behaviorHints?.proxyHeaders?.request?.toHeaders()
@@ -448,6 +498,7 @@ abstract class DuckStreams : Source() {
                 videoTitle = videoTitle,
                 resolution = resolution.takeIf { it > 0 },
                 headers = videoHeaders,
+                preferred = preferredLanguage.isNotBlank() && streamText.matchesLanguage(preferredLanguage),
             ),
             infoHash = infoHash,
             resolution = resolution,
@@ -472,8 +523,33 @@ abstract class DuckStreams : Source() {
 
     private fun detectResolutionLabel(text: String): String? = RESOLUTION_REGEX.findAll(text)
         .map { it.groupValues[1].lowercase(Locale.US) }
-        .map { if (it in setOf("4k", "4320p", "uhd")) "2160p" else it }
+        .map {
+            when (it) {
+                "4k", "uhd" -> "2160p"
+                else -> it
+            }
+        }
         .maxByOrNull { RESOLUTION_PRIORITY.indexOf(it) }
+
+    private fun toDisplayQuality(resolution: String): String = when (resolution) {
+        "2160p" -> "2160p UHD"
+        "1440p" -> "1440p QHD"
+        "1080p" -> "1080p FHD"
+        "720p" -> "720p HD"
+        "480p" -> "480p SD"
+        else -> resolution
+    }
+
+    private fun String.matchesLanguage(language: String): Boolean {
+        val preferred = language.toLanguageCode()
+        if (preferred.isBlank()) return false
+        return LANGUAGE_TOKEN_REGEX.findAll(this).any { it.value.toLanguageCode() == preferred }
+    }
+
+    private fun String.toLanguageCode(): String {
+        val code = trim().substringBefore('-').substringBefore('_').lowercase(Locale.US)
+        return LANGUAGE_ALIASES[code] ?: code
+    }
 
     private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
         .groupBy {
@@ -590,6 +666,8 @@ abstract class DuckStreams : Source() {
         DEFAULT_META_MANIFEST,
     )
 
+    private var SharedPreferences.preferredLanguage by preferences.delegate(PREF_LANGUAGE_KEY, "en")
+
     private val manifestCache = mutableMapOf<String, ManifestDto>()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -610,7 +688,7 @@ abstract class DuckStreams : Source() {
             getSummary = {
                 if (it.isBlank()) "Not configured" else "Configured"
             },
-            dialogMessage = "One https://.../manifest.json URL per line. Only line 1 is used in Phase 1.",
+            dialogMessage = "One https://.../manifest.json URL per line. The first supplies streams; all are checked for subtitles.",
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_URI or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE,
@@ -622,6 +700,22 @@ abstract class DuckStreams : Source() {
         ) {
             clearSessionCaches()
         }
+
+        screen.addEditTextPreference(
+            key = PREF_LANGUAGE_KEY,
+            default = "en",
+            title = "Preferred language",
+            summary = "English (en)",
+            getSummary = { value ->
+                value.trim().takeIf { it.isNotBlank() }?.let { "Prefer $it" } ?: "No language preference"
+            },
+            dialogMessage = "Enter a language code (en, ja, pt-BR). Matching streams and subtitles are prioritized. " +
+                "Leave blank to disable language prioritization.",
+            inputType = InputType.TYPE_CLASS_TEXT,
+            validate = { value -> value.isBlank() || LANGUAGE_TAG_REGEX.matches(value.trim()) },
+            validationMessage = { "Enter a language code such as en, ja, or pt-BR." },
+            allowBlank = true,
+        )
 
         screen.addEditTextPreference(
             key = PREF_META_KEY,
@@ -660,6 +754,7 @@ abstract class DuckStreams : Source() {
     companion object {
         private const val PREF_STREAMS_KEY = "pref_streams"
         private const val PREF_META_KEY = "pref_meta"
+        private const val PREF_LANGUAGE_KEY = "pref_language"
         private const val DEFAULT_META_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
         private const val CINEMETA_MANIFEST = DEFAULT_META_MANIFEST
         private const val MAX_RESULTS = 40
@@ -681,11 +776,59 @@ abstract class DuckStreams : Source() {
             CatalogDto(id = "top", type = "series"),
         )
 
-        private val RESOLUTION_PRIORITY = listOf("2160p", "1440p", "1080p", "720p", "480p")
+        private val RESOLUTION_PRIORITY = listOf("4320p", "2160p", "1440p", "1080p", "720p", "480p")
         private val IMDB_ID_REGEX = Regex("tt\\d+")
 
         private val RESOLUTION_REGEX = Regex(
             """(?i)(?<![a-z0-9])(4320p|2160p|4k|uhd|1440p|1080p|720p|480p)(?![a-z0-9])""",
+        )
+        private val FORMAT_REGEX = Regex("(?i)\\b(mkv|mp4|webm|avi|mov|m3u8)\\b")
+        private val FORMAT_EXTENSION_REGEX = Regex("(?i)(mkv|mp4|webm|avi|mov|m3u8)")
+        private val LANGUAGE_TAG_REGEX = Regex("(?i)^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$")
+        private val LANGUAGE_TOKEN_REGEX = Regex(
+            "(?i)(?<![a-z])([a-z]{2,3}|english|japanese|spanish|french|german|" +
+                "italian|portuguese|korean|chinese|russian|arabic|hindi)(?![a-z])",
+        )
+        private val LANGUAGE_ALIASES = mapOf(
+            "en" to "en",
+            "eng" to "en",
+            "english" to "en",
+            "ja" to "ja",
+            "jpn" to "ja",
+            "japanese" to "ja",
+            "es" to "es",
+            "spa" to "es",
+            "spanish" to "es",
+            "fr" to "fr",
+            "fra" to "fr",
+            "fre" to "fr",
+            "french" to "fr",
+            "de" to "de",
+            "deu" to "de",
+            "ger" to "de",
+            "german" to "de",
+            "it" to "it",
+            "ita" to "it",
+            "italian" to "it",
+            "pt" to "pt",
+            "por" to "pt",
+            "portuguese" to "pt",
+            "ko" to "ko",
+            "kor" to "ko",
+            "korean" to "ko",
+            "zh" to "zh",
+            "zho" to "zh",
+            "chi" to "zh",
+            "chinese" to "zh",
+            "ru" to "ru",
+            "rus" to "ru",
+            "russian" to "ru",
+            "ar" to "ar",
+            "ara" to "ar",
+            "arabic" to "ar",
+            "hi" to "hi",
+            "hin" to "hi",
+            "hindi" to "hi",
         )
 
         private val SIZE_REGEX = Regex(

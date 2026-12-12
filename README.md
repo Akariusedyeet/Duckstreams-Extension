@@ -7,7 +7,7 @@ It is a bridge, not a scraper:
 - No API keys, TorBox tokens, or manifest URLs are stored in this repository.
 - Your own manifest URL stays in AnymeX settings and is sent only to the addon you configure.
 - Catalog and metadata can come from that addon or the built-in Cinemeta fallback.
-- Phase 1 plays direct `http(s)` streams returned by the **first** stream addon. Magnets, TorrServer, subtitle addons, and multi-addon merging are not implemented yet.
+- Direct `http(s)` streams come from the **first** configured addon. Subtitle tracks are loaded from configured addons that advertise the Stremio `subtitles` resource. Magnets, TorrServer streams, and merging streams from multiple addons are not supported.
 
 ## What you need
 
@@ -82,7 +82,11 @@ https://your-addon.example/configured/manifest.json
 
 - It must end in `/manifest.json`.
 - `https://` and `stremio://` forms are accepted; `stremio://` is converted to `https://`.
-- Phase 1 uses the first valid URL. Additional lines are accepted for the next phase but are not queried yet.
+- The first valid URL supplies streams. Additional configured URLs are checked for subtitle resources, but are not used for video streams.
+
+### Preferred language
+
+Enter a language code such as `en`, `ja`, or `pt-BR` (default: `en`). Matching streams are marked preferred and listed first; matching subtitle tracks are listed first in the player. Leave blank to disable language prioritization. Stream-language matching depends on language tags or names provided in the addon’s stream metadata.
 
 ### Metadata manifest URL
 
@@ -94,16 +98,12 @@ https://v3-cinemeta.strem.io/manifest.json
 
 You can enter a different Stremio metadata addon if it provides `meta` and `catalog` resources for `movie` and `series`.
 
-### Cached / direct links only
-
-Phase 1 returns direct `http(s)` URLs only, so this switch does not add magnet support. It is kept for the next phase, where it will hide uncached and TorrServer-only results. Leave it enabled.
-
 ## 6. Use it in AnymeX
 
 1. Open the **Anime** or **Movies** section and choose DuckStreams as the source.
 2. Search for a title, for example **The Mentalist**.
 3. Open the result and select a season and episode.
-4. Choose a stream. The stream title is formatted like `AIOStreams • 2160p • 4.1 GB`.
+4. Choose a stream. Stream titles include available quality, bitrate, size, format, and addon/source details (for example, `1080p FHD • 17.8 Mbps • 6.0 GB • MKV • Duck Streams`).
 
 Search uses the metadata addon first and falls back to Cinemeta. Details and episode lists also prefer the metadata addon, then Cinemeta.
 
@@ -112,8 +112,10 @@ Phase 1 behaviour:
 - Movies show one episode named `Movie`.
 - Series episodes are named exactly `S01E02 - Episode Title`.
 - Season 0 / specials are skipped.
-- Streams come from the first valid stream addon only.
+- Streams come from the first valid stream addon only; subtitle tracks are collected from configured addons advertising subtitle support.
 - Only direct `https://` or `http://` stream URLs are shown.
+- The preferred-language setting prioritizes matching stream metadata and subtitle tracks.
+- Source and quality filter controls are provided by AnymeX’s player UI, not by this extension; the extension supplies richer stream titles and quality metadata for that UI.
 - Magnet links and `infoHash` entries are ignored.
 - If the first stream addon returns no direct URLs, AnymeX shows a clear error instead of a broken player.
 

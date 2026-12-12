@@ -75,13 +75,12 @@ abstract class DuckStreams : Source() {
 
     private suspend fun getPopularEntries(): List<SAnime> {
         val manifestUrl = metadataManifestUrl()
-        val catalog = getManifest(manifestUrl)
+        val catalogs = getManifest(manifestUrl)
             ?.catalogs
-            ?.firstOrNull {
-                it.type.isMediaType() && !it.hasRequiredExtras()
-            }
+            .orEmpty()
+            .filter { it.type.isMediaType() && !it.hasRequiredExtras() }
 
-        val primary = catalog?.let { fetchCatalog(manifestUrl, it, null) }.orEmpty()
+        val primary = catalogs.flatMap { fetchCatalog(manifestUrl, it, null) }
         if (primary.isNotEmpty()) {
             return primary
         }
@@ -92,16 +91,18 @@ abstract class DuckStreams : Source() {
     private suspend fun getSearchEntries(query: String): List<SAnime> {
         val manifestUrl = metadataManifestUrl()
         val manifest = getManifest(manifestUrl)
-        val searchableCatalog = manifest
+        val searchableCatalogs = manifest
             ?.catalogs
-            ?.firstOrNull {
+            .orEmpty()
+            .filter {
                 it.type.isMediaType() && it.extra.orEmpty().any { extra -> extra.type == ExtraType.SEARCH }
             }
+            .distinctBy { "${it.type.lowercase(Locale.US)}:${it.id}" }
 
         val rawPrimary = if (manifestUrl == CINEMETA_MANIFEST) {
             emptyList()
         } else {
-            searchableCatalog?.let { fetchCatalog(manifestUrl, it, query) }.orEmpty()
+            searchableCatalogs.flatMap { fetchCatalog(manifestUrl, it, query) }
         }
 
         // Some addons advertise a search extra but ignore the query and return their popular list.
@@ -114,15 +115,7 @@ abstract class DuckStreams : Source() {
         return rankByQuery(mergeByTypeAndId(primary, cinemeta), query)
     }
 
-    private fun SAnime.matchesQuery(query: String): Boolean {
-        val titleTokens = title.titleTokens()
-        if (titleTokens.isEmpty()) return false
-        return query.titleTokens().any { it in titleTokens }
-    }
-
-    private fun String.titleTokens(): Set<String> = split(TITLE_SEPARATOR)
-        .filter { it.isNotBlank() && it !in TITLE_STOP_WORDS }
-        .toSet()
+    private fun SAnime.matchesQuery(query: String): Boolean = title.matchesTitleQuery(query)
 
     private fun mergeByTypeAndId(vararg groups: List<SAnime>): List<SAnime> {
         val merged = LinkedHashMap<String, SAnime>()
@@ -140,13 +133,13 @@ abstract class DuckStreams : Source() {
     private fun SAnime.hasPoster(): Boolean = !thumbnail_url.isNullOrBlank()
 
     private fun rankByQuery(animes: List<SAnime>, query: String): List<SAnime> {
-        val normalizedQuery = query.trim().lowercase(Locale.US)
+        val normalizedQuery = query.normalizedTitle()
         val rank: (SAnime) -> Int = { anime ->
-            val title = anime.title.lowercase(Locale.US)
+            val title = anime.title.normalizedTitle()
             when {
                 title == normalizedQuery -> 0
-                title.startsWith(normalizedQuery) -> 1
-                normalizedQuery in title -> 2
+                title.startsWith("$normalizedQuery ") -> 1
+                title.contains(" $normalizedQuery ") -> 2
                 else -> 3
             }
         }
@@ -164,16 +157,7 @@ abstract class DuckStreams : Source() {
         }
 
         val base = manifestBaseUrl(manifestUrl) ?: return emptyList()
-        val catalogPath = if (query.isNullOrBlank()) {
-            "${catalog.id}.json"
-        } else {
-            "search=${query.trim()}.json"
-        }
-        val url = base.newBuilder()
-            .addPathSegment("catalog")
-            .addPathSegment(catalog.type)
-            .addPathSegment(catalogPath)
-            .build()
+        val url = catalogRequestUrl(base, catalog.type, catalog.id, query)
 
         return try {
             client.get(url, headers)
@@ -211,7 +195,7 @@ abstract class DuckStreams : Source() {
     // =========================== Anime Details ===========================
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val media = parseMediaUrl(anime.url) ?: return anime
+        val media = resolveMediaUrl(anime) ?: return anime
 
         return try {
             val meta = getPreferredMeta(media.type, media.baseId) ?: return anime
@@ -237,6 +221,31 @@ abstract class DuckStreams : Source() {
         } catch (_: Exception) {
             anime
         }
+    }
+
+    private suspend fun resolveMediaUrl(anime: SAnime): MediaUrl? {
+        val current = parseMediaUrl(anime.url)
+        var metadataMismatch = false
+        if (current != null) {
+            val meta = getPreferredMeta(current.type, current.baseId)
+            if (meta != null) {
+                val matchingType = meta.type.isBlank() || meta.type.equals(current.type, ignoreCase = true)
+                val matchingTitle = anime.title.isBlank() || meta.name.isBlank() ||
+                    meta.name.normalizedTitle() == anime.title.normalizedTitle()
+                if (matchingType && matchingTitle) return current
+                metadataMismatch = true
+            }
+        }
+
+        val query = anime.title.trim()
+        if (query.isBlank()) return current.takeUnless { metadataMismatch }
+
+        val exactMatch = getSearchEntries(query).firstOrNull {
+            it.title.normalizedTitle() == query.normalizedTitle()
+        } ?: return current.takeUnless { metadataMismatch }
+        val resolved = parseMediaUrl(exactMatch.url) ?: return current.takeUnless { metadataMismatch }
+        anime.url = exactMatch.url
+        return resolved
     }
 
     private suspend fun getPreferredMeta(type: String, id: String): MetaDto? {
@@ -277,8 +286,8 @@ abstract class DuckStreams : Source() {
     // ============================== Episodes ==============================
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val media = parseMediaUrl(anime.url)
-            ?: throw IllegalStateException("This title has no playable metadata id.")
+        val media = resolveMediaUrl(anime)
+            ?: throw IllegalStateException("This title has no playable metadata id. Try searching for it again.")
 
         if (media.type == "movie") {
             return listOf(
@@ -377,7 +386,13 @@ abstract class DuckStreams : Source() {
         }
 
         val subtitles = fetchSubtitles(addons, media, preferences.preferredLanguage)
-        return unique.map { it.video.copy(subtitleTracks = subtitles) }
+        val preferredFlags = preferredFallbackFlags(
+            preferences.preferredLanguage,
+            unique.map { it.video.preferred },
+        )
+        return unique.mapIndexed { index, candidate ->
+            candidate.video.copy(preferred = preferredFlags[index], subtitleTracks = subtitles)
+        }
     }
 
     private suspend fun fetchSubtitles(addons: List<AddonDto>, media: MediaUrl, language: String): List<Track> {
@@ -763,12 +778,6 @@ abstract class DuckStreams : Source() {
             "Could not load the stream addon manifest. Check the URL and your connection."
         private const val NO_DIRECT_LINKS_ERROR =
             "No cached direct links found. In AIOStreams enable 'Cached only' and disable torrent results."
-
-        private val TITLE_SEPARATOR = Regex("""[^\p{L}\p{N}]+""")
-
-        private val TITLE_STOP_WORDS = setOf(
-            "the", "a", "an", "of", "and", "or", "to", "in", "on", "at", "for", "with",
-        )
 
         private val CINEMETA_CATALOGS = listOf(
             CatalogDto(id = "top", type = "movie"),

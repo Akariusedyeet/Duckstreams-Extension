@@ -2,7 +2,7 @@
 
 DuckStreams is an Aniyomi-format extension for [AnymeX](https://github.com/RyanYuuki/AnymeX). It connects AnymeX to a Stremio addon configured with Duck Streams / AIOStreams and TorBox.
 
-It is a bridge, not a scraper:
+It is a bridge, not a scraper: 
 
 - No API keys, TorBox tokens, or manifest URLs are stored in this repository.
 - Your own manifest URL stays in AnymeX settings and is sent only to the addon you configure.

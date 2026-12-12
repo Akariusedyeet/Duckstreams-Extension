@@ -83,7 +83,9 @@ internal fun detectStreamLanguages(texts: List<String>): List<StreamLanguage> {
             }
             val followingText = text.substring(match.range.last + 1)
             if (SUBTITLE_MARKER_REGEX.containsMatchIn(followingText)) continue
-            found.putIfAbsent(code, StreamLanguage(code, LANGUAGE_LABELS[code] ?: code.uppercase(Locale.ROOT)))
+            if (code !in found) {
+                found[code] = StreamLanguage(code, LANGUAGE_LABELS[code] ?: code.uppercase(Locale.ROOT))
+            }
         }
     }
     return found.values.toList()
@@ -107,7 +109,7 @@ internal fun languageCode(value: String): String? {
 
 internal fun languageLabel(languages: List<StreamLanguage>, texts: List<String>): String? {
     val labels = languages.map { it.label }.distinct()
-    val dualAudio = texts.any(DUAL_AUDIO_REGEX::containsMatchIn)
+    val dualAudio = texts.any { DUAL_AUDIO_REGEX.containsMatchIn(it) }
     return when {
         labels.isEmpty() && dualAudio -> "Dual audio"
         labels.isEmpty() -> null

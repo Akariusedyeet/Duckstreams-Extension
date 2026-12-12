@@ -447,7 +447,7 @@ abstract class DuckStreams : Source() {
         val languageTexts = listOfNotNull(name, title, behaviorHints?.filename, description)
         val streamText = languageTexts.joinToString(" ")
         val detectedLanguages = detectStreamLanguages(languageTexts)
-        val languageLabel = languageLabel(detectedLanguages, languageTexts)
+        val streamLanguageLabel = languageLabel(detectedLanguages, languageTexts)
         val preferredLanguage = preferences.preferredLanguage
         val resolutionLabel = sequenceOf(
             quality?.asText(),
@@ -495,7 +495,7 @@ abstract class DuckStreams : Source() {
             bitrateLabel,
             sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
             formatLabel,
-            languageLabel,
+            streamLanguageLabel,
             addonName.takeIf { it.isNotBlank() },
         ).joinToString(" • ").ifBlank { "Video" }
 

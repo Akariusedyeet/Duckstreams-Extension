@@ -12,7 +12,7 @@ internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> {
         }
     }
 
-    return episodes.values.sortedWith(compareBy({ it.season }, { it.episode }))
+    return episodes.values.sortedWith(compareBy<VideoDto>({ it.season }, { it.episode }))
 }
 
 private fun VideoDto.completenessScore(): Int = listOf(

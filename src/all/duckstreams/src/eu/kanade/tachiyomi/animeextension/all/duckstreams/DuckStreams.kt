@@ -9,7 +9,6 @@ import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonResourc
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.CatalogDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ExtraType
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ManifestDto
-import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.VideoDto
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType

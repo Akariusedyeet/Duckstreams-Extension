@@ -1,22 +1,22 @@
-buildscript {
-    dependencies {
-        classpath(libs.kotlin.gradle)
-    }
-}
+import io.github.keiyoushi.gradle.api.ContentWarning
 
 plugins {
-    alias(libs.plugins.android.application) apply false
-    alias(libs.plugins.android.library) apply false
-    alias(libs.plugins.kotlin.serialization) apply false
-
-    alias(kei.plugins.spotless)
+    alias(kei.plugins.extension)
 }
 
-val buildLogic: IncludedBuild = gradle.includedBuild("build-logic")
-tasks {
-    listOf("clean", "spotlessApply", "spotlessCheck").forEach { task ->
-        named(task) {
-            dependsOn(buildLogic.task(":$task"))
-        }
+yuzono {
+    name = "DuckStreams"
+    versionCode = 2
+    contentWarning = ContentWarning.SAFE
+    libVersion = "16"
+    torrent = true
+
+    source {
+        lang = "all"
+        baseUrl = "https://duck-tools.pages.dev"
     }
+}
+
+dependencies {
+    implementation("org.apache.commons:commons-text:1.15.0")
 }

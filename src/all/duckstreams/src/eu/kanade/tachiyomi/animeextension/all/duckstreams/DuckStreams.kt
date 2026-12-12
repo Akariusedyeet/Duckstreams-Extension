@@ -300,48 +300,42 @@ abstract class DuckStreams : Source() {
         }
 
         val videos = seriesVideos(media.baseId)
-            .filter { (it.season ?: 0) > 0 && it.episode != null }
 
         if (videos.isEmpty()) {
             throw IllegalStateException("No episodes found for this series.")
         }
 
-        return videos
-            .distinctBy { "${it.season ?: 0}:${it.episode ?: 0}" }
-            .sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
-            .map { video ->
-                val season = video.season ?: 0
-                val episode = video.episode ?: 0
-                val episodeTitle = video.title?.takeIf { it.isNotBlank() }
-                    ?: video.name?.takeIf { it.isNotBlank() }
+        return videos.map { video ->
+            val season = video.season ?: 0
+            val episode = video.episode ?: 0
+            val episodeTitle = video.title?.takeIf { it.isNotBlank() }
+                ?: video.name?.takeIf { it.isNotBlank() }
 
-                SEpisode.create().apply {
-                    name = buildString {
-                        append(String.format(Locale.US, "S%02dE%02d", season, episode))
-                        if (episodeTitle != null) {
-                            append(" - ")
-                            append(episodeTitle)
-                        }
+            SEpisode.create().apply {
+                name = buildString {
+                    append(String.format(Locale.US, "S%02dE%02d", season, episode))
+                    if (episodeTitle != null) {
+                        append(" - ")
+                        append(episodeTitle)
                     }
-                    url = "series|${media.baseId}:$season:$episode"
-                    episode_number = episode.toFloat()
-                    summary = video.overview ?: video.description
-                    preview_url = video.thumbnail
                 }
+                url = "series|${media.baseId}:$season:$episode"
+                episode_number = episode.toFloat()
+                summary = video.overview ?: video.description
+                preview_url = video.thumbnail
             }
+        }
     }
 
     private suspend fun seriesVideos(baseId: String): List<VideoDto> {
-        val primary = getPreferredMeta("series", baseId)?.videos.orEmpty()
-        if (primary.any { (it.season ?: 0) > 0 && it.episode != null }) {
-            return primary
+        val manifestUrl = metadataManifestUrl()
+        val primary = getMeta(manifestUrl, "series", baseId)?.videos.orEmpty()
+        if (manifestUrl == CINEMETA_MANIFEST) {
+            return mergeEpisodeVideos(primary)
         }
 
-        if (metadataManifestUrl() == CINEMETA_MANIFEST) {
-            return emptyList()
-        }
-
-        return getMeta(CINEMETA_MANIFEST, "series", baseId)?.videos.orEmpty()
+        val cinemeta = getMeta(CINEMETA_MANIFEST, "series", baseId)?.videos.orEmpty()
+        return mergeEpisodeVideos(primary, cinemeta)
     }
 
     // ============================== Streams ==============================
@@ -450,7 +444,10 @@ abstract class DuckStreams : Source() {
             it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
         } ?: return null
 
-        val streamText = listOfNotNull(name, title, description, behaviorHints?.filename).joinToString(" ")
+        val languageTexts = listOfNotNull(name, title, behaviorHints?.filename, description)
+        val streamText = languageTexts.joinToString(" ")
+        val detectedLanguages = detectStreamLanguages(languageTexts)
+        val languageLabel = languageLabel(detectedLanguages, languageTexts)
         val preferredLanguage = preferences.preferredLanguage
         val resolutionLabel = sequenceOf(
             quality?.asText(),
@@ -483,6 +480,7 @@ abstract class DuckStreams : Source() {
             it.isNotBlank() &&
                 !it.equals(addonName, ignoreCase = true) &&
                 detectResolutionLabel(it) == null &&
+                detectStreamLanguages(listOf(it)).isEmpty() &&
                 FORMAT_REGEX.find(it) == null
         }
         val qualityLabel = resolutionLabel?.let(::toDisplayQuality)
@@ -497,6 +495,7 @@ abstract class DuckStreams : Source() {
             bitrateLabel,
             sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
             formatLabel,
+            languageLabel,
             addonName.takeIf { it.isNotBlank() },
         ).joinToString(" • ").ifBlank { "Video" }
 
@@ -512,7 +511,8 @@ abstract class DuckStreams : Source() {
                 videoTitle = videoTitle,
                 resolution = resolution.takeIf { it > 0 },
                 headers = videoHeaders,
-                preferred = preferredLanguage.isNotBlank() && streamText.matchesLanguage(preferredLanguage),
+                preferred = preferredLanguage.isNotBlank() &&
+                    preferredLanguageMatches(detectedLanguages, preferredLanguage),
             ),
             infoHash = infoHash,
             resolution = resolution,
@@ -554,16 +554,8 @@ abstract class DuckStreams : Source() {
         else -> resolution
     }
 
-    private fun String.matchesLanguage(language: String): Boolean {
-        val preferred = language.toLanguageCode()
-        if (preferred.isBlank()) return false
-        return LANGUAGE_TOKEN_REGEX.findAll(this).any { it.value.toLanguageCode() == preferred }
-    }
-
-    private fun String.toLanguageCode(): String {
-        val code = trim().substringBefore('-').substringBefore('_').lowercase(Locale.US)
-        return LANGUAGE_ALIASES[code] ?: code
-    }
+    private fun String.matchesLanguage(language: String): Boolean =
+        languageCode(this) != null && languageCode(this) == languageCode(language)
 
     private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
         .groupBy {
@@ -651,7 +643,7 @@ abstract class DuckStreams : Source() {
         }
         if (idParts.size != 3) return null
 
-        val season = idParts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val season = idParts[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
         val episode = idParts[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
         return MediaUrl(type = type, baseId = baseId, streamId = "$baseId:$season:$episode")
     }
@@ -793,52 +785,6 @@ abstract class DuckStreams : Source() {
         private val FORMAT_REGEX = Regex("(?i)\\b(mkv|mp4|webm|avi|mov|m3u8)\\b")
         private val FORMAT_EXTENSION_REGEX = Regex("(?i)(mkv|mp4|webm|avi|mov|m3u8)")
         private val LANGUAGE_TAG_REGEX = Regex("(?i)^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$")
-        private val LANGUAGE_TOKEN_REGEX = Regex(
-            "(?i)(?<![a-z])([a-z]{2,3}|english|japanese|spanish|french|german|" +
-                "italian|portuguese|korean|chinese|russian|arabic|hindi)(?![a-z])",
-        )
-        private val LANGUAGE_ALIASES = mapOf(
-            "en" to "en",
-            "eng" to "en",
-            "english" to "en",
-            "ja" to "ja",
-            "jpn" to "ja",
-            "japanese" to "ja",
-            "es" to "es",
-            "spa" to "es",
-            "spanish" to "es",
-            "fr" to "fr",
-            "fra" to "fr",
-            "fre" to "fr",
-            "french" to "fr",
-            "de" to "de",
-            "deu" to "de",
-            "ger" to "de",
-            "german" to "de",
-            "it" to "it",
-            "ita" to "it",
-            "italian" to "it",
-            "pt" to "pt",
-            "por" to "pt",
-            "portuguese" to "pt",
-            "ko" to "ko",
-            "kor" to "ko",
-            "korean" to "ko",
-            "zh" to "zh",
-            "zho" to "zh",
-            "chi" to "zh",
-            "chinese" to "zh",
-            "ru" to "ru",
-            "rus" to "ru",
-            "russian" to "ru",
-            "ar" to "ar",
-            "ara" to "ar",
-            "arabic" to "ar",
-            "hi" to "hi",
-            "hin" to "hi",
-            "hindi" to "hi",
-        )
-
         private val SIZE_REGEX = Regex(
             """(?i)\b(\d+(?:\.\d+)?)\s*(GB|MB)\b""",
         )

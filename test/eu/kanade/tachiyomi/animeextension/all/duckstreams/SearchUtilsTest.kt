@@ -51,4 +51,60 @@ class SearchUtilsTest {
         assertEquals(listOf(false, false), preferredFallbackFlags("", listOf(false, false)))
         assertEquals(emptyList<Boolean>(), preferredFallbackFlags("en", emptyList()))
     }
+
+    @Test
+    fun `episode merge includes specials and sorts unusual season numbers`() {
+        val videos = mergeEpisodeVideos(
+            listOf(
+                VideoDto(id = "special", season = 0, episode = 2),
+                VideoDto(id = "late-season", season = 12, episode = 1),
+                VideoDto(id = "regular", season = 1, episode = 10),
+                VideoDto(id = "missing-season", episode = 1),
+                VideoDto(id = "zero-episode", season = 1, episode = 0),
+                VideoDto(id = "negative-season", season = -1, episode = 1),
+            ),
+        )
+
+        assertEquals(
+            listOf("special", "regular", "late-season"),
+            videos.map { it.id },
+        )
+    }
+
+    @Test
+    fun `episode merge deduplicates by season and episode keeping the richer entry`() {
+        val primary = VideoDto(id = "primary", season = 1, episode = 1, title = "Pilot")
+        val fallback = VideoDto(
+            id = "fallback",
+            season = 1,
+            episode = 1,
+            title = "Pilot",
+            overview = "Episode overview",
+            thumbnail = "https://example.org/pilot.jpg",
+        )
+
+        assertEquals(listOf(fallback), mergeEpisodeVideos(listOf(primary), listOf(fallback)))
+    }
+
+    @Test
+    fun `language detection recognizes aliases and does not mistake subtitles for audio`() {
+        val languages = detectStreamLanguages(
+            listOf("[JPN] Dub • English Subs • 1080p WEB-DL"),
+        )
+
+        assertEquals(listOf("ja"), languages.map { it.code })
+        assertFalse(preferredLanguageMatches(languages, "en"))
+        assertEquals("Japanese", languageLabel(languages, emptyList()))
+        assertTrue(detectStreamLanguages(listOf("Hi10P release • it looks good")).isEmpty())
+    }
+
+    @Test
+    fun `language detection labels dual language and regional preference tags`() {
+        val texts = listOf("Dual Audio [ENG+JPN]")
+        val languages = detectStreamLanguages(texts)
+
+        assertEquals(listOf("en", "ja"), languages.map { it.code })
+        assertTrue(preferredLanguageMatches(languages, "en-US"))
+        assertEquals("English / Japanese • Dual audio", languageLabel(languages, texts))
+    }
 }

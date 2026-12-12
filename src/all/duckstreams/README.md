@@ -4,9 +4,10 @@ Phase 1 bridge between AnymeX and a Stremio-protocol stream addon configured for
 
 ## Settings
 
-- `Duck Streams manifest URL`: first line is used for streaming in Phase 1. Extra lines are reserved for Phase 2.
+- `Duck Streams manifest URL`: the first line supplies streams; any additional lines are checked for subtitle resources.
 - `Metadata manifest URL`: optional; defaults to Cinemeta.
-- `Cached / direct links only`: retained for Phase 2. Phase 1 always returns direct URLs only.
+- `Preferred language`: defaults to `en`; matching stream metadata is marked preferred and matching subtitle tracks are listed first. Leave blank to disable prioritization.
+- Streams come from the first configured addon. Subtitle tracks are fetched from configured addons that advertise the Stremio `subtitles` resource; the host player controls how source and quality filters are displayed.
 
 ## Commands
 

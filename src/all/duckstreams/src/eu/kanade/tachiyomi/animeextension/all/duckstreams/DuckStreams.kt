@@ -18,10 +18,12 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
 import keiyoushi.utils.Source
 import keiyoushi.utils.addEditTextPreference
-import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -184,8 +186,9 @@ abstract class DuckStreams : Source() {
                     }
 
                     // Stream ids must be IMDb ids for Cinemeta meta lookups.
-                    val id = meta.id.takeIf { it.startsWith("tt") } ?: meta.imdbId?.takeIf { it.startsWith("tt") }
-                    if (id.isNullOrBlank()) {
+                    val id = meta.id.takeIf { IMDB_ID_REGEX.matches(it) }
+                        ?: meta.imdbId?.takeIf { IMDB_ID_REGEX.matches(it) }
+                    if (id == null) {
                         return@mapNotNull null
                     }
 
@@ -362,6 +365,7 @@ abstract class DuckStreams : Source() {
         val unique = dedupe(candidates)
             .sortedWith(
                 compareByDescending<StreamCandidate> { it.resolution }
+                    .thenByDescending { it.bitrateMbps ?: 0.0 }
                     .thenByDescending { it.sizeBytes ?: 0L },
             )
             .take(MAX_STREAMS)
@@ -396,25 +400,18 @@ abstract class DuckStreams : Source() {
             it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
         } ?: return null
 
-        val searchableText = listOfNotNull(
+        val streamText = listOfNotNull(name, title, description, behaviorHints?.filename).joinToString(" ")
+        val resolutionLabel = sequenceOf(
+            quality?.asText(),
+            behaviorHints?.filename,
             name,
             title,
             description,
-            behaviorHints?.filename,
-        ).joinToString(" ")
+        ).mapNotNull { it?.let(::detectResolutionLabel) }
+            .firstOrNull()
 
-        val resolutionLabel = detectResolutionLabel(searchableText)
-
-        val resolution = when (resolutionLabel) {
-            "2160p" -> 2160
-            "1080p" -> 1080
-            "720p" -> 720
-            "480p" -> 480
-            "360p" -> 360
-            else -> 0
-        }
-
-        val sizeBytes = behaviorHints?.videoSize ?: SIZE_REGEX.find(searchableText)?.let {
+        val resolution = resolutionLabel?.removeSuffix("p")?.toIntOrNull() ?: 0
+        val sizeBytes = behaviorHints?.videoSize ?: SIZE_REGEX.find(streamText)?.let {
             val value = it.groupValues[1].toDoubleOrNull() ?: return@let null
             val multiplier = if (it.groupValues[2].equals("GB", ignoreCase = true)) {
                 1_000_000_000.0
@@ -423,13 +420,21 @@ abstract class DuckStreams : Source() {
             }
             (value * multiplier).toLong()
         }
-
+        val durationSeconds = duration?.asText()?.let(::parseDurationSeconds)
+        val calculatedBitrate = sizeBytes?.takeIf { it > 0 }?.let { size ->
+            durationSeconds?.takeIf { it > 0 }?.let { duration -> size * 8.0 / duration / 1_000_000.0 }
+        }
+        val bitrateMbps = calculatedBitrate ?: BITRATE_REGEX.find(streamText)?.let {
+            val value = it.groupValues[1].toDoubleOrNull() ?: return@let null
+            if (it.groupValues[2].startsWith("k", ignoreCase = true)) value / 1_000.0 else value
+        }
+        val bitrateLabel = bitrateMbps?.let { String.format(Locale.US, "%.1f Mbps", it) }
         val videoTitle = listOfNotNull(
-            addonName.takeIf { it.isNotBlank() },
             resolutionLabel,
-            sizeBytes?.toReadableSize()?.takeIf { it.isNotBlank() },
-            behaviorHints?.filename?.takeIf { it.isNotBlank() },
-        ).joinToString(" • ").ifBlank { addonName.ifBlank { "Direct stream" } }
+            bitrateLabel,
+            sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
+            addonName.takeIf { it.isNotBlank() },
+        ).joinToString(" • ")
 
         val videoHeaders = try {
             behaviorHints?.proxyHeaders?.request?.toHeaders()
@@ -446,40 +451,45 @@ abstract class DuckStreams : Source() {
             ),
             infoHash = infoHash,
             resolution = resolution,
+            bitrateMbps = bitrateMbps,
             sizeBytes = sizeBytes,
         )
     }
 
-    private fun detectResolutionLabel(text: String): String? {
-        val found = RESOLUTION_REGEX.findAll(text)
-            .map { it.groupValues[1].lowercase(Locale.US) }
-            .map { if (it == "4k") "2160p" else it }
-            .toList()
+    private fun JsonElement.asText(): String? = (this as? JsonPrimitive)?.contentOrNull
 
-        if (found.isEmpty()) {
-            return null
-        }
+    private fun parseDurationSeconds(value: String): Double? {
+        value.toDoubleOrNull()?.takeIf { it > 0 }?.let { return it }
 
-        return found.maxByOrNull { RESOLUTION_PRIORITY.indexOf(it) }
+        val parts = value.split(':').mapNotNull(String::toDoubleOrNull)
+        if (parts.size != value.count { it == ':' } + 1 || parts.size !in 2..3) return null
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> null
+        }.takeIf { it > 0 }
     }
 
-    private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> {
-        val seenUrls = mutableSetOf<String>()
-        val seenHashes = mutableSetOf<String>()
-        val seenTitles = mutableSetOf<String>()
+    private fun detectResolutionLabel(text: String): String? = RESOLUTION_REGEX.findAll(text)
+        .map { it.groupValues[1].lowercase(Locale.US) }
+        .map { if (it in setOf("4k", "4320p", "uhd")) "2160p" else it }
+        .maxByOrNull { RESOLUTION_PRIORITY.indexOf(it) }
 
-        return candidates.filter { candidate ->
-            val urlKey = candidate.video.videoUrl.lowercase(Locale.US)
-            val hash = candidate.infoHash?.lowercase(Locale.US)
-            val titleKey = "${candidate.video.videoTitle}|${candidate.sizeBytes ?: 0L}".lowercase(Locale.US)
-
-            val urlIsNew = seenUrls.add(urlKey)
-            val hashIsNew = hash.isNullOrBlank() || seenHashes.add(hash)
-            val titleIsNew = seenTitles.add(titleKey)
-
-            urlIsNew && hashIsNew && titleIsNew
+    private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
+        .groupBy {
+            Triple(
+                it.video.videoUrl.lowercase(Locale.US),
+                it.infoHash?.lowercase(Locale.US),
+                it.resolution,
+            )
         }
-    }
+        .values
+        .map { duplicates ->
+            duplicates.maxWithOrNull(
+                compareBy<StreamCandidate> { it.bitrateMbps ?: 0.0 }
+                    .thenBy { it.sizeBytes ?: 0L },
+            )!!
+        }
 
     // ============================= Utilities =============================
 
@@ -530,38 +540,37 @@ abstract class DuckStreams : Source() {
         val separator = raw.indexOf('|')
         if (separator <= 0) return null
 
-        val rawType = raw.substring(0, separator).lowercase(Locale.US)
+        val rawType = raw.substring(0, separator)
         val type = when (rawType) {
             "movie" -> "movie"
-            "series", "tv", "anime" -> "series"
+            "series" -> "series"
             else -> return null
         }
 
         val idParts = raw.substring(separator + 1).split(':')
-        val baseId = idParts.firstOrNull()?.trim().orEmpty()
-        if (baseId.isBlank()) return null
+        val baseId = idParts.firstOrNull().orEmpty()
+        if (!IMDB_ID_REGEX.matches(baseId)) return null
 
         if (type == "movie") {
+            if (idParts.size != 1) return null
             return MediaUrl(type = type, baseId = baseId, streamId = baseId)
         }
 
-        val season = idParts.getOrNull(1)?.toIntOrNull()
-        val episode = idParts.getOrNull(2)?.toIntOrNull()
-        if (season == null || episode == null) return null
+        if (idParts.size == 1) {
+            return MediaUrl(type = type, baseId = baseId, streamId = baseId)
+        }
+        if (idParts.size != 3) return null
 
-        return MediaUrl(
-            type = type,
-            baseId = baseId,
-            streamId = "$baseId:$season:$episode",
-        )
+        val season = idParts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val episode = idParts[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        return MediaUrl(type = type, baseId = baseId, streamId = "$baseId:$season:$episode")
     }
 
     private fun String.isMediaType(): Boolean = equals("movie", ignoreCase = true) || equals("series", ignoreCase = true)
 
     private fun Long.toReadableSize(): String = when {
         this >= 1_000_000_000L -> String.format(Locale.US, "%.1f GB", this / 1_000_000_000.0)
-        this >= 1_000_000L -> String.format(Locale.US, "%.0f MB", this / 1_000_000.0)
-        else -> ""
+        else -> String.format(Locale.US, "%.1f MB", this / 1_000_000.0)
     }
 
     private fun clearSessionCaches() {
@@ -579,11 +588,6 @@ abstract class DuckStreams : Source() {
     private var SharedPreferences.metaManifest by preferences.delegate(
         PREF_META_KEY,
         DEFAULT_META_MANIFEST,
-    )
-
-    private var SharedPreferences.cachedOnly by preferences.delegate(
-        PREF_CACHED_ONLY_KEY,
-        PREF_CACHED_ONLY_DEFAULT,
     )
 
     private val manifestCache = mutableMapOf<String, ManifestDto>()
@@ -637,15 +641,6 @@ abstract class DuckStreams : Source() {
         ) {
             clearSessionCaches()
         }
-
-        screen.addSwitchPreference(
-            key = PREF_CACHED_ONLY_KEY,
-            default = PREF_CACHED_ONLY_DEFAULT,
-            title = "Cached / direct links only",
-            summary = "Phase 1 only returns direct links, so this is always on.",
-        ) {
-            clearSessionCaches()
-        }
     }
 
     private data class MediaUrl(
@@ -658,19 +653,17 @@ abstract class DuckStreams : Source() {
         val video: Video,
         val infoHash: String?,
         val resolution: Int,
+        val bitrateMbps: Double?,
         val sizeBytes: Long?,
     )
 
     companion object {
         private const val PREF_STREAMS_KEY = "pref_streams"
         private const val PREF_META_KEY = "pref_meta"
-        private const val PREF_CACHED_ONLY_KEY = "pref_cached_only"
-        private const val PREF_CACHED_ONLY_DEFAULT = true
-
         private const val DEFAULT_META_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
         private const val CINEMETA_MANIFEST = DEFAULT_META_MANIFEST
         private const val MAX_RESULTS = 40
-        private const val MAX_STREAMS = 25
+        private const val MAX_STREAMS = 100
 
         private const val NO_MANIFEST_ERROR =
             "Could not load the stream addon manifest. Check the URL and your connection."
@@ -688,14 +681,19 @@ abstract class DuckStreams : Source() {
             CatalogDto(id = "top", type = "series"),
         )
 
-        private val RESOLUTION_PRIORITY = listOf("2160p", "1080p", "720p", "480p", "360p")
+        private val RESOLUTION_PRIORITY = listOf("2160p", "1440p", "1080p", "720p", "480p")
+        private val IMDB_ID_REGEX = Regex("tt\\d+")
 
         private val RESOLUTION_REGEX = Regex(
-            """(?i)(?<![a-z0-9])(2160p|4k|1080p|720p|480p|360p)(?![a-z0-9])""",
+            """(?i)(?<![a-z0-9])(4320p|2160p|4k|uhd|1440p|1080p|720p|480p)(?![a-z0-9])""",
         )
 
         private val SIZE_REGEX = Regex(
             """(?i)\b(\d+(?:\.\d+)?)\s*(GB|MB)\b""",
+        )
+
+        private val BITRATE_REGEX = Regex(
+            """(?i)\b(\d+(?:\.\d+)?)\s*(Mbps|Mb/s|kbps)\b""",
         )
     }
 }

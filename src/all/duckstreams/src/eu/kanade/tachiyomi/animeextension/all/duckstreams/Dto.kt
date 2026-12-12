@@ -153,6 +153,8 @@ data class StreamDto(
     val name: String? = null,
     val description: String? = null,
     val title: String? = null,
+    val quality: JsonElement? = null,
+    val duration: JsonElement? = null,
 
     // Torrent
     val infoHash: String? = null,

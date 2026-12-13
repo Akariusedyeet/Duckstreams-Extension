@@ -7,6 +7,8 @@ import java.util.TimeZone
 
 internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> = mergeEpisodeVideos(System.currentTimeMillis(), *groups)
 
+internal fun episodeVideosForSeason(videos: List<VideoDto>, season: Int?): List<VideoDto> = videos.filter { season == null || it.season == season }
+
 internal fun mergeEpisodeVideos(nowMillis: Long, vararg groups: List<VideoDto>): List<VideoDto> {
     val validVideos = groups.asSequence().flatten()
         .filter { (it.season ?: -1) >= 0 && (it.episode ?: 0) > 0 }
@@ -31,17 +33,9 @@ internal fun mergeEpisodeVideos(nowMillis: Long, vararg groups: List<VideoDto>):
         }
     }
 
-    val hasRegularSeason = episodes.keys.any { it.first > 0 }
     return episodes.values
-        .filterNot { video ->
-            hasRegularSeason && video.isEmptySeasonZeroPlaceholder()
-        }
         .sortedWith(compareBy<VideoDto>({ it.season }, { it.episode }))
 }
-
-private fun VideoDto.isEmptySeasonZeroPlaceholder(): Boolean = season == 0 && episode == 1 &&
-    title.isNullOrBlank() && name.isNullOrBlank() && overview.isNullOrBlank() &&
-    description.isNullOrBlank() && thumbnail.isNullOrBlank()
 
 private fun VideoDto.releaseTimeMillis(): Long? = released?.let(::parseReleaseTimeMillis)
 

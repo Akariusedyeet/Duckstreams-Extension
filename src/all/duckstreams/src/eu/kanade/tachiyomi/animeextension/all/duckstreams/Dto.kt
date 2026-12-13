@@ -60,26 +60,21 @@ data class MetaDto(
     val director: List<String>? = null,
     val cast: List<String>? = null,
     val releaseInfo: String? = null,
+    val imdbRating: JsonElement? = null,
 
     // Episodes
     val videos: List<VideoDto>? = null,
 ) {
     fun toSAnime(): SAnime = SAnime.create().apply {
         title = name
-        url = "$type|$id"
+        url = mediaUrl(MediaUrl(normalizeCatalogMediaType(type) ?: type, type, id))
         thumbnail_url = poster
         background_url = background ?: poster
 
         genre = genres?.joinToString()
         author = director?.take(5)?.joinToString()
         artist = cast?.take(5)?.joinToString()
-        description = buildString {
-            append(this@MetaDto.description ?: "")
-            if (!releaseInfo.isNullOrBlank()) {
-                append("\n\nRelease: ")
-                append(releaseInfo)
-            }
-        }.trim()
+        description = metadataDescription(this@MetaDto.description, releaseInfo, imdbRating)
         releaseInfo?.let {
             status = if (it.lastOrNull()?.isDigit() == true) {
                 SAnime.COMPLETED
@@ -118,7 +113,7 @@ data class VideoDto(
         )
         val sub = StringSubstitutor(values, "{", "}")
 
-        url = "$type|$id"
+        url = mediaUrl(MediaUrl(normalizeCatalogMediaType(type) ?: type, type, id))
         name = sub.replace(episodeTemplate).trim()
         scanlator = sub.replace(scanlatorTemplate).trim().takeNotBlank()
         summary = overview?.takeNotBlank() ?: description

@@ -5,6 +5,12 @@ permissions:
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the APK to the extension repository
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -52,6 +58,7 @@ jobs:
         run: rm -f signingkey.jks
 
   publish:
+    if: github.event_name == 'push' || inputs.publish
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15

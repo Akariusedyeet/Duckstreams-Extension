@@ -30,17 +30,16 @@ Before sharing a log, search it for `manifest`, `token`, `torbox`, and your addo
 
 ### Search or posters are missing
 
-- Confirm the metadata manifest URL ends in `/manifest.json`.
-- Leave the metadata field empty to use Cinemeta.
+- Confirm the metadata manifest URL ends in `/manifest.json` if you configured a custom metadata provider.
+- Leave the metadata field empty to use AIOMetadata.
 - Search for a plain title such as `Inception` or `The Mentalist`; punctuation-heavy searches can return fewer results.
-- Confirm the device can reach both your addon and `v3-cinemeta.strem.io`.
+- Confirm the device can reach both your playback add-on and the selected metadata provider.
 
 ### Seasons or episodes are missing
 
-- Open the title's details page once so metadata can load.
-- Cinemeta is used automatically if the configured metadata addon returns no `videos`.
-- Specials / season 0 are intentionally skipped.
-- Expected episode names look like `S01E02 - Episode Title`.
+- Confirm the selected metadata provider returns `videos` for the series; DuckStreams does not fall back to Cinemeta.
+- Season 0 specials are retained when the provider supplies them.
+- Expected episode names look like `S01E02 - Episode Title`; specials use their provider season coordinate, for example `S00E01`.
 
 ### Playback says no direct streams were found
 
@@ -73,13 +72,6 @@ Do not include:
 - TorBox API keys, addon configuration URLs, or playback URLs.
 - Your keystore or GitHub Actions secrets.
 
-## 4. Phase 1 scope
+## 4. Current scope and limitations
 
-Phase 1 intentionally does not include:
-
-- multiple stream addons or parallel merging,
-- subtitle addons,
-- magnet or TorrServer playback,
-- filters, catalogs, or specials.
-
-If a problem is in one of those areas, it is outside Phase 1 and should wait until Phase 1 acceptance testing is complete.
+DuckStreams uses one configured add-on for video streams and does not merge streams across add-ons. It accepts direct HTTP(S) stream URLs; magnet, info-hash, and TorrServer playback are not supported. Subtitle tracks are read from configured add-ons that advertise the Stremio `subtitles` resource. Metadata and episode completeness depend on the selected provider, and AnymeX controls its own player filters and title-rating badge.

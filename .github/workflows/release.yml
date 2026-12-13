@@ -1,13 +1,13 @@
 name: Release DuckStreams
 
 permissions:
-  contents: write
+  contents: read
 
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the APK to the extension repository
+        description: Publish APK to the extension repository and create GitHub release v1.0
         required: false
         type: boolean
         default: false
@@ -35,99 +35,194 @@ jobs:
           gradle-version: 9.7.1
 
       - name: Prepare signing key
-        run: echo "${{ secrets.SIGNING_KEY }}" | base64 -d > signingkey.jks
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_KEY" || { echo "SIGNING_KEY secret is missing"; exit 1; }
+          printf '%s' "$SIGNING_KEY" | base64 --decode > signingkey.jks
+          test -s signingkey.jks || { echo "Decoded signing key is empty"; exit 1; }
+          chmod 600 signingkey.jks
 
-      - name: Build
+      - name: Build signed release APK
         env:
           ALIAS: ${{ secrets.ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle :src:all:duckstreams:assembleRelease
+        run: |
+          set -euo pipefail
+          test -n "$ALIAS" || { echo "ALIAS secret is missing"; exit 1; }
+          test -n "$KEY_STORE_PASSWORD" || { echo "KEY_STORE_PASSWORD secret is missing"; exit 1; }
+          test -n "$KEY_PASSWORD" || { echo "KEY_PASSWORD secret is missing"; exit 1; }
+          gradle :src:all:duckstreams:assembleRelease
 
-      - name: Upload artifact
+      - name: Verify release outputs
+        run: |
+          set -euo pipefail
+          mapfile -t APKS < <(find src/all/duckstreams/build/outputs/apk/release -type f -name '*.apk' -print)
+          test "${#APKS[@]}" -eq 1 || { echo "Expected exactly one release APK, found ${#APKS[@]}"; exit 1; }
+          test -s "${APKS[0]}" || { echo "Release APK is empty"; exit 1; }
+          test -s src/all/duckstreams/build/keiyoushi-source-info.json || { echo "Generated source metadata is missing or empty"; exit 1; }
+          jq -e '
+            .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
+            (.versionName | type == "string" and length > 0) and
+            (.versionCode | type == "number" and . == 7) and
+            .versionName == "16.7" and
+            (.sources | type == "array" and length > 0) and
+            (.sources[0].id | type == "number" and . > 0)
+          ' src/all/duckstreams/build/keiyoushi-source-info.json >/dev/null || {
+            echo "Generated source metadata is missing required DuckStreams v1.0 fields";
+            exit 1;
+          }
+
+      - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
           name: duckstreams-release
           path: |
             src/all/duckstreams/build/outputs/apk/release/*.apk
-            build/keiyoushi-source-info.json
+            src/all/duckstreams/build/keiyoushi-source-info.json
           if-no-files-found: error
+          retention-days: 30
 
       - name: Remove signing key
         if: always()
         run: rm -f signingkey.jks
 
   publish:
-    if: github.event_name == 'push' || inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/main'
     needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout source
+      - name: Checkout release source
         uses: actions/checkout@v4
+
+      - name: Verify release tag is unused
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin refs/tags/v1.0 >/dev/null 2>&1; then
+            echo "Tag v1.0 already exists; refusing to overwrite the release."
+            exit 1
+          fi
+          if gh release view v1.0 >/dev/null 2>&1; then
+            echo "GitHub release v1.0 already exists; refusing to overwrite it."
+            exit 1
+          fi
 
       - name: Create repo branch if missing
         run: |
-          if ! git ls-remote --exit-code --heads origin repo > /dev/null 2>&1; then
-            git branch -f repo HEAD
+          set -euo pipefail
+          if ! git ls-remote --exit-code --heads origin refs/heads/repo >/dev/null 2>&1; then
+            git branch -f repo "$GITHUB_SHA"
             git push origin repo
           fi
 
-      - name: Checkout repo branch
+      - name: Checkout extension repository branch
         uses: actions/checkout@v4
         with:
           ref: repo
           path: repo
           persist-credentials: true
 
-      - name: Download artifact
+      - name: Download release artifact
         uses: actions/download-artifact@v4
         with:
           name: duckstreams-release
           path: apk
 
-      - name: Publish repository
+      - name: Validate and publish extension repository
         run: |
           set -euo pipefail
-          APK="$(find apk -name '*.apk' | head -n1)"
-          INFO="$(find apk -name 'keiyoushi-source-info.json' | head -n1)"
-          test -n "$APK"
-          test -n "$INFO"
+          mapfile -t APKS < <(find apk -type f -name '*.apk' -print)
+          mapfile -t INFOS < <(find apk -type f -name 'keiyoushi-source-info.json' -print)
+          test "${#APKS[@]}" -eq 1 || { echo "Expected one APK in the release artifact, found ${#APKS[@]}"; exit 1; }
+          test "${#INFOS[@]}" -eq 1 || { echo "Expected one source metadata file in the release artifact, found ${#INFOS[@]}"; exit 1; }
+          APK="${APKS[0]}"
+          INFO="${INFOS[0]}"
+          test -s "$APK" || { echo "Release APK is empty"; exit 1; }
+          test -s "$INFO" || { echo "Source metadata is empty"; exit 1; }
 
-          cp "$APK" repo/duckstreams.apk
+          jq -e '
+            .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
+            (.versionName | type == "string" and length > 0) and
+            (.versionCode | type == "number" and . == 7) and
+            .versionName == "16.7" and
+            (.sources | type == "array" and length > 0) and
+            (.sources[0].id | type == "number" and . > 0)
+          ' "$INFO" >/dev/null || { echo "Release metadata is invalid or is not DuckStreams v1.0"; exit 1; }
 
           VERSION_NAME="$(jq -r .versionName "$INFO")"
-          VERSION_CODE="$(jq -r .versionCode "$INFO")"
-          SOURCE_ID="$(jq -r '.sources[0].id' "$INFO")"
+          cp "$APK" repo/duckstreams.apk
 
-          jq -n \
-            --arg version "$VERSION_NAME" \
-            --argjson code "$VERSION_CODE" \
-            --arg id "$SOURCE_ID" \
-            '[{
+          python3 - "$INFO" "$VERSION_NAME" repo/index.min.json <<'PY'
+          import json
+          import sys
+
+          info_path, version, index_path = sys.argv[1:]
+          with open(info_path, encoding="utf-8") as source:
+              metadata = json.load(source)
+
+          source_id = metadata["sources"][0]["id"]
+          if type(source_id) is not int or source_id <= 0:
+              raise SystemExit("Generated source ID must be a positive integer")
+
+          repository_index = [{
               "name": "Aniyomi: DuckStreams",
               "pkg": "eu.kanade.tachiyomi.animeextension.all.duckstreams",
               "apk": "duckstreams.apk",
               "lang": "all",
-              "code": $code,
-              "version": $version,
+              "code": metadata["versionCode"],
+              "version": version,
               "nsfw": 0,
               "torrent": 1,
               "sources": [{
-                "name": "DuckStreams",
-                "lang": "all",
-                "id": $id,
-                "baseUrl": "https://duck-tools.pages.dev"
-              }]
-            }]' > repo/index.min.json
+                  "name": metadata["sources"][0]["name"],
+                  "lang": metadata["sources"][0]["lang"],
+                  "id": source_id,
+                  "baseUrl": metadata["sources"][0]["baseUrl"],
+              }],
+          }]
+          with open(index_path, "w", encoding="utf-8") as output:
+              json.dump(repository_index, output, separators=(",", ":"))
+              output.write("\n")
+          PY
+
+          python3 - repo/index.min.json <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as index_file:
+              index = json.load(index_file)
+          if len(index) != 1 or index[0].get("pkg") != "eu.kanade.tachiyomi.animeextension.all.duckstreams":
+              raise SystemExit("Generated extension repository index is invalid")
+          if index[0].get("apk") != "duckstreams.apk" or index[0].get("version") != "16.7":
+              raise SystemExit("Generated extension repository entry does not match DuckStreams v1.0")
+          PY
 
           cd repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add duckstreams.apk index.min.json
           if git diff --cached --quiet; then
-            echo "No changes to publish."
+            echo "No changes to publish to the repo branch."
           else
-            git commit -m "Update DuckStreams extension"
+            git commit -m "Publish DuckStreams v1.0"
             git push origin HEAD:repo
           fi
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK="$(find apk -type f -name '*.apk' -print -quit)"
+          test -s "$APK" || { echo "Release APK is missing"; exit 1; }
+          gh release create v1.0 "$APK" \
+            --target "$GITHUB_SHA" \
+            --title "DuckStreams v1.0" \
+            --notes-file RELEASE_NOTES.md

@@ -1,148 +1,120 @@
-# DuckStreams for AnymeX
+# DuckStreams
 
-DuckStreams is an Aniyomi-format extension for [AnymeX](https://github.com/RyanYuuki/AnymeX). It connects AnymeX to a Stremio addon configured with Duck Streams / AIOStreams and TorBox.
+**DuckStreams** is an Aniyomi-format extension for [AnymeX](https://github.com/RyanYuuki/AnymeX). It connects the app to a Stremio-protocol Duck Streams / AIOStreams add-on for playback, while using AIOMetadata for catalogue and title information by default.
 
-It is a bridge, not a scraper: 
+> DuckStreams is a client-side bridge, not a media host or scraper. You must provide your own compatible playback add-on. This project does not include or distribute video content.
 
-- No API keys, TorBox tokens, or manifest URLs are stored in this repository.
-- Your own manifest URL stays in AnymeX settings and is sent only to the addon you configure.
-- Catalog and metadata can come from that addon or the built-in Cinemeta fallback.
-- Direct `http(s)` streams come from the **first** configured addon. Subtitle tracks are loaded from configured addons that advertise the Stremio `subtitles` resource. Magnets, TorrServer streams, and merging streams from multiple addons are not supported.
+## Highlights
 
-## What you need
+- Browse and search movie and series catalogues through AIOMetadata by default.
+- Load title details, season and episode data, and IMDb ratings supplied by the metadata provider.
+- Preserve provider-supplied specials in season 0 and map episodes using their season/episode coordinates.
+- Connect to your own Duck Streams / AIOStreams manifest for playback.
+- Prioritize stream and subtitle languages using the configurable preferred-language setting.
+- Display available quality and stream details when supplied by the add-on.
 
-1. A Duck Streams / AIOStreams manifest configured with your TorBox account.
-2. The public `manifest.json` URL for that configuration.
-3. Optional: another Stremio metadata addon's `manifest.json` URL. If none is set, the extension uses Cinemeta.
+## Important: three different URLs
 
-A manifest URL often contains your TorBox API key. Never post it in an issue, screenshot, or log. The extension never displays or logs the full URL.
+These URLs have separate purposes; do not interchange them:
 
-## 1. Fork this repository
+| URL | Purpose | Where it goes |
+| --- | --- | --- |
+| **AnymeX extension repository index** | Lets AnymeX find and update DuckStreams | AnymeX repository settings |
+| **Your private Duck Streams / AIOStreams manifest URL** | Supplies your configured playback streams | DuckStreams’ **Duck Streams manifest URL** setting |
+| **AIOMetadata manifest** | Supplies catalogue and title metadata; used by default | Built in; you normally do not need to enter it |
 
-Fork `https://github.com/<your-account>/anime-extensions` (or the repository you received) to your own GitHub account.
-
-You do not need to edit any source file. The build workflow is already included.
-
-## 2. Add four GitHub Actions secrets
-
-In your fork, open **Settings → Secrets and variables → Actions → New repository secret** and add:
-
-| Secret | Value |
-| --- | --- |
-| `ALIAS` | Key alias inside your keystore, for example `duckstreams` |
-| `KEY_STORE_PASSWORD` | Keystore password |
-| `KEY_PASSWORD` | Key password |
-| `SIGNING_KEY` | Base64 text of your `.jks` keystore |
-
-Create a keystore if you do not have one (keep it outside this repository and keep a backup):
-
-```powershell
-keytool -genkeypair -v -keystore duckstreams.jks -alias duckstreams -keyalg RSA -keysize 2048 -validity 10000
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("duckstreams.jks")) | Set-Clipboard
-```
-
-Paste the clipboard contents into `SIGNING_KEY`. Do not commit `duckstreams.jks`.
-
-## 3. Run the release workflow
-
-1. In the fork, open **Actions** and enable workflows if GitHub asks.
-2. Select **Release DuckStreams → Run workflow** on `master`.
-3. Wait for the workflow to finish. It builds and signs the APK, then publishes `index.min.json` and `duckstreams.apk` to the `repo` branch.
-4. If the `repo` branch does not exist, the workflow creates it on the first run.
-
-The build uses Java 25, Gradle 9.7.1, and the four secrets above. The workflow deletes the temporary keystore from the runner after the build.
-
-## 4. Add the repository to AnymeX
-
-After the first successful run, copy this URL, replacing the account and repository name with your fork:
+The default metadata add-on is AIOMetadata:
 
 ```text
-https://raw.githubusercontent.com/<your-account>/<your-repository>/repo/index.min.json
+https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/manifest.json
 ```
 
-In AnymeX:
+## Install in AnymeX
 
-1. Open **Settings → Extensions → Repositories**.
-2. Choose **Add repository** and paste the URL above.
-3. Open the repository and install **DuckStreams**.
+The repository index becomes available after a successful maintainer publish. Until then, this URL may return 404.
 
-The repository URL must point at `index.min.json` on the `repo` branch. Do not paste the GitHub HTML page URL.
+```text
+https://raw.githubusercontent.com/kusokohei/Duckstreams-Extension/repo/index.min.json
+```
 
-## 5. Configure DuckStreams
+1. In AnymeX, open **Settings → Extensions → Repositories** and choose **Add repository**.
+2. Paste the raw `index.min.json` URL above. If using a fork, replace the owner and repository with your fork’s values.
+3. Open the added repository and install **DuckStreams**.
+4. Open **Settings → Extensions → DuckStreams** (or the extension’s settings) and configure your playback manifest as described below.
 
-In AnymeX, open **Settings → Extensions → DuckStreams** (or the extension's settings icon):
+Use the raw `index.min.json` URL on the `repo` branch—not a GitHub HTML page, APK URL, or Stremio manifest URL.
+
+## Configure
 
 ### Duck Streams manifest URL
 
-Paste your Duck Streams / AIOStreams manifest URL, for example:
+Paste your own Duck Streams / AIOStreams `manifest.json` URL into **Duck Streams manifest URL**. `https://` and `stremio://` forms are accepted. This URL can contain credentials; treat it as a secret and never paste it into issues, screenshots, or logs.
 
-```text
-https://your-addon.example/configured/manifest.json
-```
-
-- It must end in `/manifest.json`.
-- `https://` and `stremio://` forms are accepted; `stremio://` is converted to `https://`.
-- The first valid URL supplies streams. Additional configured URLs are checked for subtitle resources, but are not used for video streams.
+The first configured add-on supplies video streams. Additional configured add-ons can be checked for subtitle resources; video streams are not merged across add-ons.
 
 ### Preferred language
 
-Enter a language code such as `en`, `ja`, or `pt-BR` (default: `en`). Matching streams are marked preferred and listed first; matching subtitle tracks are listed first in the player. Leave blank to disable language prioritization. Stream-language matching depends on language tags or names provided in the addon’s stream metadata.
+The default is `en`. Enter a language code such as `en`, `ja`, or `pt-BR` to prioritize matching stream metadata and subtitle tracks. Leave the setting blank to disable language prioritization. Matching depends on language information supplied by the add-on.
 
 ### Metadata manifest URL
 
-Leave this empty to use the built-in Cinemeta manifest:
+Leave **Metadata manifest URL** blank to use built-in AIOMetadata. You may enter another HTTPS Stremio metadata add-on if it supplies the catalogue and metadata resources DuckStreams needs for movies and series. This setting is independent of your playback manifest.
 
-```text
-https://v3-cinemeta.strem.io/manifest.json
-```
+## Metadata and episode handling
 
-You can enter a different Stremio metadata addon if it provides `meta` and `catalog` resources for `movie` and `series`.
+The metadata and episode updates in this release include:
 
-## 6. Use it in AnymeX
+- AIOMetadata as the default catalogue and metadata source; no Cinemeta fallback is used.
+- Improved search filtering/ranking and metadata ID/type handling.
+- Season/episode mapping based on provider metadata, with deterministic ordering and duplicate handling.
+- Legitimate season 0 specials are retained when supplied by the metadata provider.
+- IMDb ratings are included in the extension description when valid ratings are supplied; missing or invalid ratings are omitted.
+- Regression tests cover episode/season mapping, specials, and rating handling.
 
-1. Open the **Anime** or **Movies** section and choose DuckStreams as the source.
-2. Search for a title, for example **The Mentalist**.
-3. Open the result and select a season and episode.
-4. Choose a stream. Stream titles include available quality, bitrate, size, format, and addon/source details (for example, `1080p FHD • 17.8 Mbps • 6.0 GB • MKV • Duck Streams`).
+Metadata availability and completeness depend on the configured provider. A provider cannot supply details or episodes it does not return.
 
-Search uses the metadata addon first and falls back to Cinemeta. Details and episode lists also prefer the metadata addon, then Cinemeta.
+## Playback scope and limitations
 
-Phase 1 behaviour:
+- The first valid configured stream add-on supplies video streams. Other configured add-ons are considered for subtitles, not stream merging.
+- Only direct `http://` and `https://` stream URLs are accepted. Magnet links, info hashes, and TorrServer streams are not supported.
+- Subtitle tracks are used only from add-ons advertising the Stremio `subtitles` resource.
+- Stream quality/source filters are controlled by the AnymeX player UI. DuckStreams supplies stream information for the host to display.
+- A stream add-on must advertise and return compatible resources for the requested movie or series.
+- Ratings appear in extension metadata/description where the host exposes it; the host’s separate title-rating badge is not controlled by this extension.
 
-- Movies show one episode named `Movie`.
-- Series episodes are named exactly `S01E02 - Episode Title`.
-- Season 0 / specials are skipped.
-- Streams come from the first valid stream addon only; subtitle tracks are collected from configured addons advertising subtitle support.
-- Only direct `https://` or `http://` stream URLs are shown.
-- The preferred-language setting prioritizes matching stream metadata and subtitle tracks.
-- Source and quality filter controls are provided by AnymeX’s player UI, not by this extension; the extension supplies richer stream titles and quality metadata for that UI.
-- Magnet links and `infoHash` entries are ignored.
-- If the first stream addon returns no direct URLs, AnymeX shows a clear error instead of a broken player.
+## Privacy and security
 
-## Build locally
+- This repository does not contain your personalized playback manifest, TorBox token, API key, or signing credentials.
+- Your playback manifest may contain sensitive credentials. Keep it in AnymeX’s extension settings and share it with no one.
+- Playback requests are sent to the add-on you configure. Catalogue and metadata requests go to AIOMetadata by default, or to the metadata provider you choose.
+- Do not include complete manifest URLs, access tokens, playback links, keystores, or GitHub Actions secrets in bug reports or logs.
 
-Requirements: Java 25, Android SDK, and a Gradle wrapper (included).
+## Release and build information
+
+The first product release is **DuckStreams v1.0**. The extension build system derives the APK version name from its API library version and version code: for this release the APK reports **16.7** (lib 16, version code 7). The product release tag and the host extension version therefore use different numbering schemes.
+
+Maintainers can use **Actions → Release DuckStreams → Run workflow**:
+
+- Pushes and manual runs with publishing unchecked build and upload the `duckstreams-release` artifact only.
+- A manual run from `main` with **Publish APK to the extension repository and create GitHub release v1.0** checked publishes the APK/index to the `repo` branch and creates the GitHub release using the repository’s `RELEASE_NOTES.md`.
+- The publish option is intentionally opt-in. Review the selected branch and workflow run before enabling it.
+
+A signed release build requires Java 25, Android SDK, and the GitHub Actions secrets `ALIAS`, `KEY_STORE_PASSWORD`, `KEY_PASSWORD`, and `SIGNING_KEY`. Never commit a keystore, `local.properties`, or these credentials.
+
+For local development, run the module-scoped checks:
 
 ```bash
-./gradlew :src:all:duckstreams:assembleDebug
+./gradlew :src:all:duckstreams:spotlessCheck
+./gradlew :src:all:duckstreams:testDebugUnitTest
+./gradlew :src:all:duckstreams:assembleRelease
 ```
 
-The debug APK is written under `src/all/duckstreams/build/outputs/apk/debug/`.
-
-For a compile-only check:
-
-```bash
-./gradlew :src:all:duckstreams:compileDebugKotlin
-```
-
-Do not commit `local.properties`, a keystore, or a manifest URL.
+The unit tests and Android build require an Android SDK. A test APK’s static metadata/signature inspection does not replace installing it and testing it in AnymeX.
 
 ## Troubleshooting
 
-See [DEBUG.md](DEBUG.md).
+See [DEBUG.md](DEBUG.md) for repository, metadata, episode, playback, and privacy-safe diagnostic guidance.
 
-## Credits and licence
+## Credits and license
 
-The extension follows the Stremio addon protocol and is based on the structure of the Stremio extension in the Yūzōnō anime-extensions repository. It does not include or host any media.
-
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+DuckStreams uses the Stremio add-on protocol and the extension infrastructure from the Yūzōnō anime-extensions project. It does not include or host media. Licensed under the [Apache License 2.0](LICENSE).

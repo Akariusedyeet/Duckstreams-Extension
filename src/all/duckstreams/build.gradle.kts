@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "DuckStreams"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     torrent = true
@@ -19,7 +19,7 @@ yuzono {
 
 android {
     sourceSets {
-        getByName("test").java.srcDir("test")
+        getByName("test").java.srcDir(rootProject.file("test"))
     }
 }
 

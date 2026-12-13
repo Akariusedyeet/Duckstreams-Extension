@@ -72,6 +72,47 @@ class SearchUtilsTest {
     }
 
     @Test
+    fun `episode merge suppresses empty season zero placeholder when regular seasons exist`() {
+        val videos = mergeEpisodeVideos(
+            1_796_169_600_000L,
+            listOf(
+                VideoDto(id = "empty-special", season = 0, episode = 1),
+                VideoDto(id = "named-special", season = 0, episode = 2, title = "OVA"),
+                VideoDto(id = "regular", season = 1, episode = 1),
+            ),
+        )
+
+        assertEquals(listOf("named-special", "regular"), videos.map { it.id })
+    }
+
+    @Test
+    fun `episode merge removes future episodes and retains aired entries`() {
+        val now = 1_796_169_600_000L
+        val videos = mergeEpisodeVideos(
+            now,
+            listOf(
+                VideoDto(id = "aired", season = 1, episode = 1, released = "2026-12-01T00:00:00.000Z"),
+                VideoDto(id = "unreleased", season = 1, episode = 2, released = "2026-12-31T00:00:00.000Z"),
+                VideoDto(id = "no-date", season = 1, episode = 3),
+            ),
+        )
+
+        assertEquals(listOf("aired", "no-date"), videos.map { it.id })
+    }
+
+    @Test
+    fun `episode merge retains duplicate if any metadata source marks it aired`() {
+        val now = 1_796_169_600_000L
+        val videos = mergeEpisodeVideos(
+            now,
+            listOf(VideoDto(id = "future", season = 1, episode = 1, released = "2026-12-31T00:00:00.000Z")),
+            listOf(VideoDto(id = "aired", season = 1, episode = 1, released = "2026-12-01T00:00:00.000Z")),
+        )
+
+        assertEquals(listOf("aired"), videos.map { it.id })
+    }
+
+    @Test
     fun `episode merge deduplicates by season and episode keeping the richer entry`() {
         val primary = VideoDto(id = "primary", season = 1, episode = 1, title = "Pilot")
         val fallback = VideoDto(

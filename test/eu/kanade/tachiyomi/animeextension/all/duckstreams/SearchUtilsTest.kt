@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,14 +11,14 @@ class SearchUtilsTest {
     @Test
     fun `search catalog URL includes catalog id and encoded query`() {
         val url = catalogRequestUrl(
-            "https://v3-cinemeta.strem.io/".toHttpUrl(),
+            "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c".toHttpUrl(),
             "series",
             "top",
             "The Boys",
         )
 
         assertEquals(
-            "https://v3-cinemeta.strem.io/catalog/series/top/search=The%20Boys.json",
+            "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/catalog/series/top/search=The%20Boys.json",
             url.toString(),
         )
     }
@@ -25,13 +26,13 @@ class SearchUtilsTest {
     @Test
     fun `catalog URL omits search path when query is absent`() {
         val url = catalogRequestUrl(
-            "https://v3-cinemeta.strem.io/".toHttpUrl(),
+            "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c".toHttpUrl(),
             "movie",
             "top",
             null,
         )
 
-        assertEquals("https://v3-cinemeta.strem.io/catalog/movie/top.json", url.toString())
+        assertEquals("https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/catalog/movie/top.json", url.toString())
     }
 
     @Test
@@ -72,7 +73,7 @@ class SearchUtilsTest {
     }
 
     @Test
-    fun `episode merge suppresses empty season zero placeholder when regular seasons exist`() {
+    fun `episode merge preserves unlabelled season zero entries with regular seasons`() {
         val videos = mergeEpisodeVideos(
             1_796_169_600_000L,
             listOf(
@@ -82,7 +83,7 @@ class SearchUtilsTest {
             ),
         )
 
-        assertEquals(listOf("named-special", "regular"), videos.map { it.id })
+        assertEquals(listOf("empty-special", "named-special", "regular"), videos.map { it.id })
     }
 
     @Test
@@ -125,6 +126,61 @@ class SearchUtilsTest {
         )
 
         assertEquals(listOf(fallback), mergeEpisodeVideos(listOf(primary), listOf(fallback)))
+    }
+
+    @Test
+    fun `metadata media url preserves add-on type and series episode coordinates`() {
+        assertEquals("movie", normalizeCatalogMediaType("anime.movie"))
+        assertEquals("series", normalizeCatalogMediaType("anime.series"))
+
+        val media = MediaUrl(
+            type = "series",
+            metadataType = "anime.series",
+            baseId = "mal:12345",
+            season = 0,
+            episode = 2,
+        )
+        val url = episodeMediaUrl(media.copy(season = null, episode = null), season = 0, episode = 2)
+
+        assertEquals("series|anime.series|mal:12345|e:0:2", url)
+        assertEquals("mal:12345:0:2", media.streamId)
+        assertEquals(media, parseMediaUrl(url))
+    }
+
+    @Test
+    fun `season filtering retains specials and excludes other season episodes`() {
+        val episodes = listOf(
+            VideoDto(id = "unlabelled-special", season = 0, episode = 1),
+            VideoDto(id = "ova", season = 0, episode = 2, title = "OVA"),
+            VideoDto(id = "regular", season = 1, episode = 1),
+        )
+
+        assertEquals(
+            listOf("unlabelled-special", "ova"),
+            episodeVideosForSeason(episodes, 0).map { it.id },
+        )
+        assertEquals(listOf("regular"), episodeVideosForSeason(episodes, 1).map { it.id })
+    }
+
+    @Test
+    fun `legacy IMDb episode url retains special season mapping`() {
+        val media = parseMediaUrl("series|tt1234567:0:2")
+
+        assertEquals(MediaUrl("series", "series", "tt1234567", season = 0, episode = 2), media)
+        assertEquals("tt1234567:0:2", media?.streamId)
+    }
+
+    @Test
+    fun `rating formatting includes only valid metadata IMDb ratings`() {
+        assertEquals("IMDb: 8.4/10", formatImdbRating(JsonPrimitive("8.4")))
+        assertEquals("IMDb: 0.0/10", formatImdbRating(JsonPrimitive(0)))
+        assertEquals(null, formatImdbRating(null))
+        assertEquals(null, formatImdbRating(JsonPrimitive("N/A")))
+        assertEquals(null, formatImdbRating(JsonPrimitive(10.1)))
+        assertEquals(
+            "A synopsis\n\nRelease: 2025\n\nIMDb: 8.4/10",
+            metadataDescription("A synopsis", "2025", JsonPrimitive(8.4)),
+        )
     }
 
     @Test

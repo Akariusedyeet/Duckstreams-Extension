@@ -61,7 +61,6 @@ abstract class DuckStreams : Source() {
 
             AnimesPage(
                 entries
-                    .filter { it.url.substringAfter('|').startsWith("tt") }
                     .distinctBy { it.url }
                     .take(MAX_RESULTS),
                 false,
@@ -80,12 +79,7 @@ abstract class DuckStreams : Source() {
             .orEmpty()
             .filter { it.type.isMediaType() && !it.hasRequiredExtras() }
 
-        val primary = catalogs.flatMap { fetchCatalog(manifestUrl, it, null) }
-        if (primary.isNotEmpty()) {
-            return primary
-        }
-
-        return CINEMETA_CATALOGS.flatMap { fetchCatalog(CINEMETA_MANIFEST, it, null) }
+        return catalogs.flatMap { fetchCatalog(manifestUrl, it, null) }
     }
 
     private suspend fun getSearchEntries(query: String): List<SAnime> {
@@ -99,38 +93,15 @@ abstract class DuckStreams : Source() {
             }
             .distinctBy { "${it.type.lowercase(Locale.US)}:${it.id}" }
 
-        val rawPrimary = if (manifestUrl == CINEMETA_MANIFEST) {
-            emptyList()
-        } else {
-            searchableCatalogs.flatMap { fetchCatalog(manifestUrl, it, query) }
-        }
-
         // Some addons advertise a search extra but ignore the query and return their popular list.
-        val primary = rawPrimary.filter { it.matchesQuery(query) }
-
-        val cinemeta = CINEMETA_CATALOGS
-            .flatMap { fetchCatalog(CINEMETA_MANIFEST, it, query) }
+        val results = searchableCatalogs
+            .flatMap { fetchCatalog(manifestUrl, it, query) }
             .filter { it.matchesQuery(query) }
 
-        return rankByQuery(mergeByTypeAndId(primary, cinemeta), query)
+        return rankByQuery(results, query)
     }
 
     private fun SAnime.matchesQuery(query: String): Boolean = title.matchesTitleQuery(query)
-
-    private fun mergeByTypeAndId(vararg groups: List<SAnime>): List<SAnime> {
-        val merged = LinkedHashMap<String, SAnime>()
-        for (anime in groups.asSequence().flatten()) {
-            val existing = merged[anime.url]
-            if (existing == null) {
-                merged[anime.url] = anime
-            } else if (!existing.hasPoster() && anime.hasPoster()) {
-                merged[anime.url] = anime
-            }
-        }
-        return merged.values.toList()
-    }
-
-    private fun SAnime.hasPoster(): Boolean = !thumbnail_url.isNullOrBlank()
 
     private fun rankByQuery(animes: List<SAnime>, query: String): List<SAnime> {
         val normalizedQuery = query.normalizedTitle()
@@ -165,24 +136,17 @@ abstract class DuckStreams : Source() {
                 .metas
                 .orEmpty()
                 .mapNotNull { meta ->
-                    val type = meta.type.ifBlank { catalog.type }.lowercase(Locale.US)
-                    if (!type.isMediaType()) {
-                        return@mapNotNull null
-                    }
-
-                    // Stream ids must be IMDb ids for Cinemeta meta lookups.
-                    val id = meta.id.takeIf { IMDB_ID_REGEX.matches(it) }
-                        ?: meta.imdbId?.takeIf { IMDB_ID_REGEX.matches(it) }
-                    if (id == null) {
-                        return@mapNotNull null
-                    }
+                    val metadataType = meta.type.ifBlank { catalog.type }
+                    val type = normalizeCatalogMediaType(metadataType) ?: return@mapNotNull null
+                    val id = meta.id.ifBlank { meta.imdbId.orEmpty() }
+                    if (id.isBlank()) return@mapNotNull null
 
                     SAnime.create().apply {
                         title = meta.name.ifBlank { id }
-                        this.url = "$type|$id"
+                        this.url = mediaUrl(MediaUrl(type, metadataType, id))
                         thumbnail_url = meta.poster
-                        description = meta.releaseInfo
-                        fetch_type = FetchType.Episodes
+                        description = metadataDescription(meta.description, meta.releaseInfo, meta.imdbRating)
+                        fetch_type = if (type == "series") FetchType.Seasons else FetchType.Episodes
                     }
                 }
         } catch (e: CancellationException) {
@@ -198,23 +162,15 @@ abstract class DuckStreams : Source() {
         val media = resolveMediaUrl(anime) ?: return anime
 
         return try {
-            val meta = getPreferredMeta(media.type, media.baseId) ?: return anime
+            val meta = getPreferredMeta(media.metadataType, media.baseId) ?: return anime
             anime.apply {
                 if (title.isBlank()) title = meta.name
-                meta.description?.let { description = it }
+                description = metadataDescription(meta.description ?: description, meta.releaseInfo, meta.imdbRating)
                 meta.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
                 meta.poster?.let { thumbnail_url = it }
                 (meta.background ?: meta.poster)?.let { background_url = it }
-                meta.releaseInfo?.takeIf { it.isNotBlank() }?.let {
-                    description = buildString {
-                        append(description.orEmpty())
-                        if (!description.orEmpty().contains(it)) {
-                            append("\n\nRelease: ")
-                            append(it)
-                        }
-                    }.trim()
-                }
-                fetch_type = FetchType.Episodes
+                season_number = media.season?.toDouble() ?: season_number
+                fetch_type = if (media.type == "series" && media.season == null) FetchType.Seasons else FetchType.Episodes
             }
         } catch (e: CancellationException) {
             throw e
@@ -227,10 +183,12 @@ abstract class DuckStreams : Source() {
         val current = parseMediaUrl(anime.url)
         var metadataMismatch = false
         if (current != null) {
-            val meta = getPreferredMeta(current.type, current.baseId)
+            val meta = getPreferredMeta(current.metadataType, current.baseId)
             if (meta != null) {
-                val matchingType = meta.type.isBlank() || meta.type.equals(current.type, ignoreCase = true)
-                val matchingTitle = anime.title.isBlank() || meta.name.isBlank() ||
+                val metaStreamType = normalizeCatalogMediaType(meta.type)
+                val matchingType = meta.type.isBlank() ||
+                    meta.type.equals(current.metadataType, ignoreCase = true) || metaStreamType == current.type
+                val matchingTitle = current.season != null || anime.title.isBlank() || meta.name.isBlank() ||
                     meta.name.normalizedTitle() == anime.title.normalizedTitle()
                 if (matchingType && matchingTitle) return current
                 metadataMismatch = true
@@ -248,16 +206,7 @@ abstract class DuckStreams : Source() {
         return resolved
     }
 
-    private suspend fun getPreferredMeta(type: String, id: String): MetaDto? {
-        val primary = getMeta(metadataManifestUrl(), type, id)
-        if (primary != null) {
-            return primary
-        }
-        if (metadataManifestUrl() == CINEMETA_MANIFEST) {
-            return null
-        }
-        return getMeta(CINEMETA_MANIFEST, type, id)
-    }
+    private suspend fun getPreferredMeta(type: String, id: String): MetaDto? = getMeta(metadataManifestUrl(), type, id)
 
     private suspend fun getMeta(manifestUrl: String, type: String, id: String): MetaDto? {
         val manifest = getManifest(manifestUrl) ?: return null
@@ -285,6 +234,27 @@ abstract class DuckStreams : Source() {
 
     // ============================== Episodes ==============================
 
+    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
+        val media = resolveMediaUrl(anime) ?: return emptyList()
+        if (media.type != "series") return emptyList()
+
+        val videos = seriesVideos(media.metadataType, media.baseId)
+        return videos.mapNotNull { it.season }.distinct().sorted().map { season ->
+            SAnime.create().apply {
+                title = if (season == 0) "Specials" else "Season $season"
+                url = mediaUrl(media.copy(season = season, episode = null))
+                thumbnail_url = anime.thumbnail_url
+                background_url = anime.background_url
+                description = anime.description
+                genre = anime.genre
+                status = anime.status
+                season_number = season.toDouble()
+                fetch_type = FetchType.Episodes
+                initialized = true
+            }
+        }
+    }
+
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val media = resolveMediaUrl(anime)
             ?: throw IllegalStateException("This title has no playable metadata id. Try searching for it again.")
@@ -293,16 +263,16 @@ abstract class DuckStreams : Source() {
             return listOf(
                 SEpisode.create().apply {
                     name = "Movie"
-                    url = "movie|${media.baseId}"
+                    url = mediaUrl(media.copy(season = null, episode = null))
                     episode_number = 1F
                 },
             )
         }
 
-        val videos = seriesVideos(media.baseId)
+        val videos = episodeVideosForSeason(seriesVideos(media.metadataType, media.baseId), media.season)
 
         if (videos.isEmpty()) {
-            throw IllegalStateException("No episodes found for this series.")
+            throw IllegalStateException("No episodes found for this series season.")
         }
 
         return videos.map { video ->
@@ -319,7 +289,7 @@ abstract class DuckStreams : Source() {
                         append(episodeTitle)
                     }
                 }
-                url = "series|${media.baseId}:$season:$episode"
+                url = episodeMediaUrl(media, season, episode)
                 episode_number = episode.toFloat()
                 summary = video.overview ?: video.description
                 preview_url = video.thumbnail
@@ -327,16 +297,7 @@ abstract class DuckStreams : Source() {
         }
     }
 
-    private suspend fun seriesVideos(baseId: String): List<VideoDto> {
-        val manifestUrl = metadataManifestUrl()
-        val primary = getMeta(manifestUrl, "series", baseId)?.videos.orEmpty()
-        if (manifestUrl == CINEMETA_MANIFEST) {
-            return mergeEpisodeVideos(primary)
-        }
-
-        val cinemeta = getMeta(CINEMETA_MANIFEST, "series", baseId)?.videos.orEmpty()
-        return mergeEpisodeVideos(primary, cinemeta)
-    }
+    private suspend fun seriesVideos(type: String, baseId: String): List<VideoDto> = mergeEpisodeVideos(getMeta(metadataManifestUrl(), type, baseId)?.videos.orEmpty())
 
     // ============================== Streams ==============================
 
@@ -574,7 +535,9 @@ abstract class DuckStreams : Source() {
 
     // ============================= Utilities =============================
 
-    private fun metadataManifestUrl(): String = normalizeManifestUrl(preferences.metaManifest) ?: CINEMETA_MANIFEST
+    private fun metadataManifestUrl(): String = normalizeManifestUrl(preferences.metaManifest)
+        ?.takeUnless { it == LEGACY_CINEMETA_MANIFEST }
+        ?: DEFAULT_META_MANIFEST
 
     private fun normalizeManifestUrl(raw: String): String? {
         val trimmed = raw.trim()
@@ -617,37 +580,7 @@ abstract class DuckStreams : Source() {
         }
     }
 
-    private fun parseMediaUrl(raw: String): MediaUrl? {
-        val separator = raw.indexOf('|')
-        if (separator <= 0) return null
-
-        val rawType = raw.substring(0, separator)
-        val type = when (rawType) {
-            "movie" -> "movie"
-            "series" -> "series"
-            else -> return null
-        }
-
-        val idParts = raw.substring(separator + 1).split(':')
-        val baseId = idParts.firstOrNull().orEmpty()
-        if (!IMDB_ID_REGEX.matches(baseId)) return null
-
-        if (type == "movie") {
-            if (idParts.size != 1) return null
-            return MediaUrl(type = type, baseId = baseId, streamId = baseId)
-        }
-
-        if (idParts.size == 1) {
-            return MediaUrl(type = type, baseId = baseId, streamId = baseId)
-        }
-        if (idParts.size != 3) return null
-
-        val season = idParts[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
-        val episode = idParts[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
-        return MediaUrl(type = type, baseId = baseId, streamId = "$baseId:$season:$episode")
-    }
-
-    private fun String.isMediaType(): Boolean = equals("movie", ignoreCase = true) || equals("series", ignoreCase = true)
+    private fun String.isMediaType(): Boolean = normalizeCatalogMediaType(this) != null
 
     private fun Long.toReadableSize(): String = when {
         this >= 1_000_000_000L -> String.format(Locale.US, "%.1f GB", this / 1_000_000_000.0)
@@ -726,27 +659,21 @@ abstract class DuckStreams : Source() {
             key = PREF_META_KEY,
             default = DEFAULT_META_MANIFEST,
             title = "Metadata manifest URL",
-            summary = "Using Cinemeta",
+            summary = "Using AIOMetadata",
             getSummary = {
-                if (it.isBlank() || it.trim() == DEFAULT_META_MANIFEST) "Using Cinemeta" else "Configured"
+                if (it.isBlank() || it.trim() == DEFAULT_META_MANIFEST) "Using AIOMetadata" else "Configured"
             },
-            dialogMessage = "Leave blank for the built-in Cinemeta fallback. Only https://.../manifest.json URLs are accepted.",
+            dialogMessage = "Leave blank to use AIOMetadata. Only https://.../manifest.json URLs are accepted.",
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
             validate = isValidManifest,
             validationMessage = {
-                "Enter an https://.../manifest.json URL or leave blank for Cinemeta."
+                "Enter an https://.../manifest.json URL or leave blank for AIOMetadata."
             },
             allowBlank = true,
         ) {
             clearSessionCaches()
         }
     }
-
-    private data class MediaUrl(
-        val type: String,
-        val baseId: String,
-        val streamId: String,
-    )
 
     private data class StreamCandidate(
         val video: Video,
@@ -760,8 +687,8 @@ abstract class DuckStreams : Source() {
         private const val PREF_STREAMS_KEY = "pref_streams"
         private const val PREF_META_KEY = "pref_meta"
         private const val PREF_LANGUAGE_KEY = "pref_language"
-        private const val DEFAULT_META_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
-        private const val CINEMETA_MANIFEST = DEFAULT_META_MANIFEST
+        private const val DEFAULT_META_MANIFEST = "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/manifest.json"
+        private const val LEGACY_CINEMETA_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
         private const val MAX_RESULTS = 40
         private const val MAX_STREAMS = 100
 
@@ -770,13 +697,7 @@ abstract class DuckStreams : Source() {
         private const val NO_DIRECT_LINKS_ERROR =
             "No cached direct links found. In AIOStreams enable 'Cached only' and disable torrent results."
 
-        private val CINEMETA_CATALOGS = listOf(
-            CatalogDto(id = "top", type = "movie"),
-            CatalogDto(id = "top", type = "series"),
-        )
-
         private val RESOLUTION_PRIORITY = listOf("4320p", "2160p", "1440p", "1080p", "720p", "480p")
-        private val IMDB_ID_REGEX = Regex("tt\\d+")
 
         private val RESOLUTION_REGEX = Regex(
             """(?i)(?<![a-z0-9])(4320p|2160p|4k|uhd|1440p|1080p|720p|480p)(?![a-z0-9])""",

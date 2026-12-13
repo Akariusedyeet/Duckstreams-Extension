@@ -554,8 +554,7 @@ abstract class DuckStreams : Source() {
         else -> resolution
     }
 
-    private fun String.matchesLanguage(language: String): Boolean =
-        languageCode(this) != null && languageCode(this) == languageCode(language)
+    private fun String.matchesLanguage(language: String): Boolean = languageCode(this) != null && languageCode(this) == languageCode(language)
 
     private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
         .groupBy {

@@ -39,7 +39,9 @@ import java.util.concurrent.TimeUnit
 
 @Suppress("unused")
 @keiyoushi.annotation.Source
-abstract class DuckStreams : AniSource(), ConfigurableAnimeSource {
+abstract class DuckStreams :
+    AniSource(),
+    ConfigurableAnimeSource {
     override val supportsLatest = false
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this

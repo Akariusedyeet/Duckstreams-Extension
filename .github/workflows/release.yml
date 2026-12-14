@@ -79,6 +79,7 @@ jobs:
           test "${#APKS[@]}" -eq 1 || { echo "Expected exactly one release APK, found ${#APKS[@]}"; exit 1; }
           test -s "${APKS[0]}" || { echo "Release APK is empty"; exit 1; }
           test -s src/all/duckstreams/build/keiyoushi-source-info.json || { echo "Generated source metadata is missing or empty"; exit 1; }
+          jq '{packageName, versionName, versionCode, sourceIds: [.sources[]?.id]}' src/all/duckstreams/build/keiyoushi-source-info.json
           jq -e '
             .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
             (.versionName | type == "string" and length > 0) and

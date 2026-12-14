@@ -148,18 +148,29 @@ class SearchUtilsTest {
     }
 
     @Test
-    fun `season filtering retains specials and excludes other season episodes`() {
-        val episodes = listOf(
-            VideoDto(id = "unlabelled-special", season = 0, episode = 1),
-            VideoDto(id = "ova", season = 0, episode = 2, title = "OVA"),
-            VideoDto(id = "regular", season = 1, episode = 1),
+    fun `episode numbering is continuous across specials and seasons`() {
+        val media = MediaUrl("series", "series", "show")
+        val videos = mergeEpisodeVideos(
+            listOf(
+                VideoDto(id = "special", season = 0, episode = 1),
+                VideoDto(id = "season-one-episode-one", season = 1, episode = 1),
+                VideoDto(id = "season-one-episode-two", season = 1, episode = 2),
+                VideoDto(id = "season-two-episode-one", season = 2, episode = 1),
+            ),
         )
 
+        val episodes = numberEpisodesSequentially(videos)
+
+        assertEquals(listOf(1, 2, 3, 4), episodes.map { it.first })
         assertEquals(
-            listOf("unlabelled-special", "ova"),
-            episodeVideosForSeason(episodes, 0).map { it.id },
+            listOf(
+                "series|series|show|e:0:1",
+                "series|series|show|e:1:1",
+                "series|series|show|e:1:2",
+                "series|series|show|e:2:1",
+            ),
+            episodes.map { (_, video) -> episodeMediaUrl(media, video.season!!, video.episode!!) },
         )
-        assertEquals(listOf("regular"), episodeVideosForSeason(episodes, 1).map { it.id })
     }
 
     @Test

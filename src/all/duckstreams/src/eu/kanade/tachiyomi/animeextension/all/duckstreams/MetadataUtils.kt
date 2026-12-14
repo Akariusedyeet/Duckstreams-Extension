@@ -51,8 +51,12 @@ internal fun mediaUrl(identity: MediaUrl): String = buildString {
     }
 }
 
-internal fun episodeMediaUrl(media: MediaUrl, season: Int, episode: Int, videoId: String? = null): String =
-    mediaUrl(media.copy(season = season, episode = episode, videoId = videoId))
+internal fun episodeMediaUrl(
+    media: MediaUrl,
+    season: Int,
+    episode: Int,
+    videoId: String? = null,
+): String = mediaUrl(media.copy(season = season, episode = episode, videoId = videoId))
 
 internal fun parseMediaUrl(raw: String): MediaUrl? {
     val parts = raw.split('|')

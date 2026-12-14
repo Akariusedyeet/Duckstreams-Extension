@@ -2,8 +2,8 @@ package eu.kanade.tachiyomi.animeextension.all.duckstreams.addon
 
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ManifestDto
+import keiyoushi.source.AniSource
 import keiyoushi.utils.PreferenceDelegate
-import keiyoushi.utils.Source
 import keiyoushi.utils.get
 import keiyoushi.utils.parallelMapNotNull
 import keiyoushi.utils.parseAs
@@ -18,7 +18,7 @@ class AddonManager(
     private var cachedAddons: String? = null
     private var addons: List<AddonDto>? = null
 
-    context(source: Source)
+    context(source: AniSource)
     suspend fun getAddons(): List<AddonDto> {
         val value = addonValue
         if (value == cachedAddons) {
@@ -35,7 +35,7 @@ class AddonManager(
         addons = null
     }
 
-    context(source: Source)
+    context(source: AniSource)
     private suspend fun getFromPref(addons: String): List<AddonDto> {
         val urls = addons.lineSequence()
             .mapNotNull(::normalizeManifestUrl)

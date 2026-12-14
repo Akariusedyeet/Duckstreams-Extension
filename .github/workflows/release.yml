@@ -82,7 +82,7 @@ jobs:
           jq -e '
             .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
             (.versionName | type == "string" and length > 0) and
-            (.versionCode | type == "number" and . == 8) and
+            (.versionCode | type == "number" and . == 9) and
             .versionName == "16.8" and
             (.sources | type == "array" and length > 0) and
             (.sources[0].id | type == "number" and . > 0)
@@ -91,7 +91,7 @@ jobs:
             exit 1;
           }
           python3 .github/scripts/verify-duckstreams-apk.py "${APKS[0]}" \
-            --expected-version-code 8 --expected-version 16.8
+            --expected-version-code 9 --expected-version 16.8
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
@@ -176,7 +176,7 @@ jobs:
           jq -e '
             .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
             (.versionName | type == "string" and length > 0) and
-            (.versionCode | type == "number" and . == 8) and
+            (.versionCode | type == "number" and . == 9) and
             .versionName == "16.8" and
             (.sources | type == "array" and length > 0) and
             (.sources[0].id | type == "number" and . > 0)
@@ -257,7 +257,7 @@ jobs:
           }
           cmp -s "$APK" repo/apk/duckstreams.apk || { echo "Repository APK differs from the verified build artifact"; exit 1; }
           python3 .github/scripts/verify-duckstreams-apk.py repo/apk/duckstreams.apk \
-            --expected-version-code 8 --expected-version 16.8 --index repo/index.min.json
+            --expected-version-code 9 --expected-version 16.8 --index repo/index.min.json
 
           cd repo
           git config user.name "github-actions[bot]"

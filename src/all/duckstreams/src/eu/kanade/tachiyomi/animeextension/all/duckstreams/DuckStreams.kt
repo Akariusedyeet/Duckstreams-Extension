@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
 import android.content.SharedPreferences
 import android.text.InputType
+import android.util.Log
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.AddonManager
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonDto
@@ -34,6 +35,7 @@ import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -120,6 +122,7 @@ abstract class DuckStreams :
             .filter { it.matchesQuery(query) }
 
         return rankByQuery(results, query)
+            .distinctBy { it.title.normalizedTitle() to (parseMediaUrl(it.url)?.type ?: "") }
     }
 
     private fun SAnime.matchesQuery(query: String): Boolean = title.matchesTitleQuery(query)
@@ -135,7 +138,10 @@ abstract class DuckStreams :
                 else -> 3
             }
         }
-        return animes.sortedWith(compareBy(rank))
+        return animes.sortedWith(
+            compareBy<SAnime> { rank(it) }
+                .thenBy { if (ANIME_ID_PREFIX.containsMatchIn(parseMediaUrl(it.url)?.baseId.orEmpty())) 0 else 1 },
+        )
     }
 
     private suspend fun fetchCatalog(
@@ -158,7 +164,9 @@ abstract class DuckStreams :
                 .orEmpty()
                 .mapNotNull { meta ->
                     val metadataType = meta.type.ifBlank { catalog.type }
-                    val type = normalizeCatalogMediaType(metadataType) ?: return@mapNotNull null
+                    val type = normalizeCatalogMediaType(metadataType)
+                        ?: normalizeCatalogMediaType(catalog.type)
+                        ?: return@mapNotNull null
                     val id = meta.id.ifBlank { meta.imdbId.orEmpty() }
                     if (id.isBlank()) return@mapNotNull null
 
@@ -246,6 +254,7 @@ abstract class DuckStreams :
             it.title.normalizedTitle() == query.normalizedTitle()
         } ?: return current.takeUnless { metadataMismatch }
         val resolved = parseMediaUrl(exactMatch.url) ?: return current.takeUnless { metadataMismatch }
+        if (current != null && resolved.type != current.type) return current
         anime.url = exactMatch.url
         return resolved
     }
@@ -292,18 +301,27 @@ abstract class DuckStreams :
             )
         }
 
-        val videos = seriesVideos(media.metadataType, media.baseId)
+        val meta = seriesMeta(media.metadataType, media.baseId)
+        val videos = mergeEpisodeVideos(meta?.videos.orEmpty())
+        val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true || videos.any { ANIME_EPISODE_ID.matches(it.id) }
+        val regular = videos.filter { (it.season ?: 0) != 0 }.ifEmpty { videos }
 
-        if (videos.isEmpty()) {
+        if (regular.isEmpty()) {
             throw IllegalStateException("No episodes found for this series.")
         }
 
-        return numberEpisodesSequentially(videos).map { (number, video) ->
+        return regular.mapIndexedNotNull { index, video ->
+            val number = episodeNumber(video, index, isAnime) ?: return@mapIndexedNotNull null
             val season = video.season ?: 0
             val episode = video.episode ?: 0
+            val videoId = video.id.takeIf(String::isNotBlank)
+                ?: if (isAnime) "${media.baseId}:$number" else "${media.baseId}:$season:$episode"
+            val rawTitle = (video.title ?: video.name)?.trim()?.takeIf(String::isNotEmpty)
+                ?: "Episode $number"
+            val title = rawTitle.replaceFirst(EPISODE_TITLE_PREFIX, "")
             SEpisode.create().apply {
-                name = number.toString()
-                url = episodeMediaUrl(media, season, episode)
+                name = title
+                url = episodeMediaUrl(media, season, episode, videoId)
                 episode_number = number.toFloat()
                 summary = video.overview ?: video.description
                 preview_url = video.thumbnail
@@ -311,7 +329,7 @@ abstract class DuckStreams :
         }
     }
 
-    private suspend fun seriesVideos(type: String, baseId: String): List<VideoDto> = mergeEpisodeVideos(getMeta(metadataManifestUrl(), type, baseId)?.videos.orEmpty())
+    private suspend fun seriesMeta(type: String, baseId: String): MetaDto? = getMeta(metadataManifestUrl(), type, baseId)
 
     // ============================== Streams ==============================
 
@@ -349,19 +367,41 @@ abstract class DuckStreams :
         }
 
         val streams = fetchStreams(addon, media)
-        val candidates = streams.mapNotNull { it.toCandidate(addon.manifest.name) }
+        val requestId = media.streamId
+        Log.d("DuckStreams", "request=$requestId raw=${streams.size}")
+        var httpCount = 0
+        var magnetCount = 0
+        var droppedCount = 0
+        val candidates = streams.mapNotNull { stream ->
+            val candidate = stream.toCandidate(addon.manifest.name)
+            if (candidate == null) {
+                droppedCount++
+            } else if (candidate.video.videoUrl.startsWith("http", ignoreCase = true)) {
+                httpCount++
+            } else {
+                magnetCount++
+            }
+            candidate
+        }
+        Log.d("DuckStreams", "request=$requestId http=$httpCount")
+        Log.d("DuckStreams", "request=$requestId magnet=$magnetCount")
+        Log.d("DuckStreams", "request=$requestId dropped-no-url-no-hash=$droppedCount")
 
-        val unique = dedupe(candidates)
+        val deduped = dedupe(candidates)
+        Log.d("DuckStreams", "request=$requestId dedupe-removed=${candidates.size - deduped.size}")
+        val unique = deduped
             .sortedWith(
-                compareByDescending<StreamCandidate> { it.video.preferred }
+                compareBy<StreamCandidate> { it.isTorrent }
+                    .thenByDescending { it.video.preferred }
                     .thenByDescending { it.resolution }
                     .thenByDescending { it.bitrateMbps ?: 0.0 }
                     .thenByDescending { it.sizeBytes ?: 0L },
             )
             .take(MAX_STREAMS)
+        Log.d("DuckStreams", "request=$requestId final=${unique.size}")
 
         if (unique.isEmpty()) {
-            throw IllegalStateException(NO_DIRECT_LINKS_ERROR)
+            throw IllegalStateException("No playable streams. raw=${streams.size} http=$httpCount magnet=$magnetCount")
         }
 
         val subtitles = fetchSubtitles(addons, media, preferences.preferredLanguage)
@@ -425,9 +465,7 @@ abstract class DuckStreams :
     }
 
     private fun StreamDto.toCandidate(addonName: String): StreamCandidate? {
-        val videoUrl = url?.trim()?.takeIf {
-            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
-        } ?: return null
+        val videoUrl = toPlayableStreamUrl() ?: return null
 
         val languageTexts = listOfNotNull(name, title, behaviorHints?.filename, description)
         val streamText = languageTexts.joinToString(" ")
@@ -503,6 +541,8 @@ abstract class DuckStreams :
             resolution = resolution,
             bitrateMbps = bitrateMbps,
             sizeBytes = sizeBytes,
+            isTorrent = !videoUrl.startsWith("http", ignoreCase = true),
+            languageKey = detectedLanguages.joinToString(",") { it.code },
         )
     }
 
@@ -543,10 +583,11 @@ abstract class DuckStreams :
 
     private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
         .groupBy {
-            Triple(
+            listOf(
                 it.video.videoUrl.lowercase(Locale.US),
-                it.infoHash?.lowercase(Locale.US),
-                it.resolution,
+                it.infoHash?.lowercase(Locale.US).orEmpty(),
+                it.resolution.toString(),
+                it.languageKey,
             )
         }
         .values
@@ -603,8 +644,6 @@ abstract class DuckStreams :
             null
         }
     }
-
-    private fun String.isMediaType(): Boolean = normalizeCatalogMediaType(this) != null
 
     private fun Long.toReadableSize(): String = when {
         this >= 1_000_000_000L -> String.format(Locale.US, "%.1f GB", this / 1_000_000_000.0)
@@ -705,6 +744,8 @@ abstract class DuckStreams :
         val resolution: Int,
         val bitrateMbps: Double?,
         val sizeBytes: Long?,
+        val isTorrent: Boolean,
+        val languageKey: String,
     )
 
     companion object {
@@ -714,13 +755,15 @@ abstract class DuckStreams :
         private const val DEFAULT_META_MANIFEST = "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/manifest.json"
         private const val LEGACY_CINEMETA_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
         private const val MAX_RESULTS = 40
-        private const val MAX_STREAMS = 100
+        private const val MAX_STREAMS = 300
 
         private const val NO_MANIFEST_ERROR =
             "Could not load the stream addon manifest. Check the URL and your connection."
         private const val NO_DIRECT_LINKS_ERROR =
             "No cached direct links found. In AIOStreams enable 'Cached only' and disable torrent results."
 
+        private val ANIME_ID_PREFIX = Regex("^(?:kitsu|mal|anilist|anidb):", RegexOption.IGNORE_CASE)
+        private val EPISODE_TITLE_PREFIX = Regex("^(?:S\\d+[\\s:_.-]*E\\d+|Episode\\s+\\d+|Ep\\.?\\s*\\d+)\\s*[-–—:]\\s*")
         private val RESOLUTION_PRIORITY = listOf("4320p", "2160p", "1440p", "1080p", "720p", "480p")
 
         private val RESOLUTION_REGEX = Regex(

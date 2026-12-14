@@ -18,6 +18,8 @@ internal fun catalogRequestUrl(baseUrl: HttpUrl, type: String, catalogId: String
     return builder.build()
 }
 
+internal fun String.isMediaType(): Boolean = normalizeCatalogMediaType(this) != null || equals("anime", ignoreCase = true)
+
 internal fun String.normalizedTitle(): String = lowercase(Locale.US)
     .split(TITLE_SEPARATOR)
     .filter(String::isNotBlank)

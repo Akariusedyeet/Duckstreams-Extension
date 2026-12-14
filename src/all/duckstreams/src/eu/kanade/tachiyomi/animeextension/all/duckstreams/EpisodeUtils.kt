@@ -7,8 +7,14 @@ import java.util.TimeZone
 
 internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> = mergeEpisodeVideos(System.currentTimeMillis(), *groups)
 
-internal fun numberEpisodesSequentially(videos: List<VideoDto>): List<Pair<Int, VideoDto>> = videos.mapIndexed { index, video ->
-    (index + 1) to video
+internal val ANIME_EPISODE_ID = Regex("^(?:kitsu|mal|anilist|anidb):\\d+:(\\d+)$")
+
+internal fun episodeNumber(video: VideoDto, index: Int, isAnime: Boolean): Int? {
+    if (isAnime) {
+        return ANIME_EPISODE_ID.matchEntire(video.id)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+            ?: video.episode?.takeIf { it > 0 }
+    }
+    return index + 1
 }
 
 internal fun mergeEpisodeVideos(nowMillis: Long, vararg groups: List<VideoDto>): List<VideoDto> {

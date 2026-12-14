@@ -6,7 +6,6 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import keiyoushi.utils.Source
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.KSerializer
@@ -160,7 +159,6 @@ data class StreamDto(
     val url: String? = null,
     val behaviorHints: BehaviorHintDto? = null,
 ) {
-    context(source: Source)
     fun toVideo(serverUrl: String?, hosterData: String): Video? {
         val (type, id) = hosterData.split("-", limit = 2)
         val videoData = VideoData(

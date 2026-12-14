@@ -19,6 +19,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      signing_fingerprint: ${{ steps.signing-fingerprint.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,6 +45,20 @@ jobs:
           printf '%s' "$SIGNING_KEY" | base64 --decode > signingkey.jks
           test -s signingkey.jks || { echo "Decoded signing key is empty"; exit 1; }
           chmod 600 signingkey.jks
+
+      - name: Export APK signing certificate fingerprint
+        id: signing-fingerprint
+        env:
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          FINGERPRINT="$(keytool -exportcert -keystore signingkey.jks -storepass:env KEY_STORE_PASSWORD -alias "$ALIAS" | sha256sum | awk '{print $1}')"
+          [[ "$FINGERPRINT" =~ ^[0-9a-f]{64}$ ]] || {
+            echo "Could not calculate the signing certificate SHA-256 fingerprint"
+            exit 1
+          }
+          printf 'sha256=%s\n' "$FINGERPRINT" >> "$GITHUB_OUTPUT"
 
       - name: Build signed release APK
         env:
@@ -102,12 +118,6 @@ jobs:
       - name: Checkout release source
         uses: actions/checkout@v4
 
-      - name: Set up Java for APK certificate inspection
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 25
-
       - name: Verify existing v1.0 release and APK asset
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,6 +160,8 @@ jobs:
           path: apk
 
       - name: Validate and publish extension repository
+        env:
+          SIGNING_FINGERPRINT: ${{ needs.build.outputs.signing_fingerprint }}
         run: |
           set -euo pipefail
           mapfile -t APKS < <(find apk -type f -name '*.apk' -print)
@@ -179,9 +191,8 @@ jobs:
           cp "$ICON_SOURCE" "$ICON_DEST"
           rm -f repo/duckstreams.apk
 
-          SIGNING_FINGERPRINT="$(keytool -printcert -jarfile "$APK" | awk -F': ' '/SHA256:/{gsub(":", "", $2); print tolower($2); exit}')"
           [[ "$SIGNING_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]] || {
-            echo "Could not extract the APK signing certificate SHA-256 fingerprint";
+            echo "Signing certificate SHA-256 fingerprint from the build job is missing or invalid";
             exit 1;
           }
           cat > repo/repo.json <<EOF

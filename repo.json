@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "name": "DuckStreams Extension Repository",
+    "shortName": "DuckStreams",
+    "website": "https://github.com/kusokohei/Duckstreams-Extension",
+    "signingKeyFingerprint": "8a6c5c5b7211cf5e831c6b073410e1cd48fa7c19caabcd7468ff406d08d8b1c6"
+  }
+}

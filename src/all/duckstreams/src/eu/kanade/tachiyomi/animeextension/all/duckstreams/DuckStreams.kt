@@ -9,17 +9,22 @@ import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonResourc
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.CatalogDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ExtraType
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ManifestDto
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
-import keiyoushi.utils.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.delegate
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
@@ -28,20 +33,34 @@ import kotlinx.serialization.json.contentOrNull
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 @Suppress("unused")
 @keiyoushi.annotation.Source
-abstract class DuckStreams : Source() {
+abstract class DuckStreams : AniSource(), ConfigurableAnimeSource {
     override val supportsLatest = false
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+
+    private val preferences by getPreferencesLazy()
 
     // ============================== Search ===============================
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        if (page > 1) return AnimesPage(emptyList(), false)
+
+        return try {
+            AnimesPage(getPopularEntries().distinctBy { it.url }.take(MAX_RESULTS), false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            AnimesPage(emptyList(), false)
+        }
+    }
 
     override suspend fun getSearchAnime(
         page: Int,
@@ -158,7 +177,29 @@ abstract class DuckStreams : Source() {
 
     // =========================== Anime Details ===========================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) fetchAnimeDetails(anime) else anime
+        val updatedEpisodes = if (fetchEpisodes) fetchAnimeEpisodes(updatedAnime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate {
+        val updatedAnime = if (fetchDetails) fetchAnimeDetails(anime) else anime
+        val updatedSeasons = if (fetchSeasons) fetchAnimeSeasons(updatedAnime) else seasons
+        return SAnimeSeasonUpdate(updatedAnime, updatedSeasons)
+    }
+
+    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
         val media = resolveMediaUrl(anime) ?: return anime
 
         return try {
@@ -234,7 +275,7 @@ abstract class DuckStreams : Source() {
 
     // ============================== Episodes ==============================
 
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
+    private suspend fun fetchAnimeSeasons(anime: SAnime): List<SAnime> {
         val media = resolveMediaUrl(anime) ?: return emptyList()
         if (media.type != "series") return emptyList()
 
@@ -255,7 +296,7 @@ abstract class DuckStreams : Source() {
         }
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchAnimeEpisodes(anime: SAnime): List<SEpisode> {
         val media = resolveMediaUrl(anime)
             ?: throw IllegalStateException("This title has no playable metadata id. Try searching for it again.")
 
@@ -301,7 +342,17 @@ abstract class DuckStreams : Source() {
 
     // ============================== Streams ==============================
 
-    suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(
+            hosterUrl = episode.url,
+            hosterName = "DuckStreams",
+            videoList = fetchEpisodeVideos(episode),
+        ),
+    )
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
+
+    private suspend fun fetchEpisodeVideos(episode: SEpisode): List<Video> {
         val media = parseMediaUrl(episode.url)
             ?: throw IllegalStateException("This episode has no playable stream id.")
 

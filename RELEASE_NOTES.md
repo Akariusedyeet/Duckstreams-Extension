@@ -1,6 +1,6 @@
 # DuckStreams v1.0
 
-DuckStreams v1.0 is the first product release of the AnymeX bridge for Duck Streams / AIOStreams. The extension build reports version **16.7** (extensions-lib 16, version code 7); `v1.0` is the product release tag.
+DuckStreams v1.0 is the first product release of the AnymeX bridge for Duck Streams / AIOStreams. The current APK reports extension version **16.8** (extensions-lib 16, version code 8); `v1.0` remains the product release tag.
 
 ## Highlights
 

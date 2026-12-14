@@ -102,6 +102,12 @@ jobs:
       - name: Checkout release source
         uses: actions/checkout@v4
 
+      - name: Set up Java for APK certificate inspection
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
       - name: Verify existing v1.0 release and APK asset
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,6 +179,22 @@ jobs:
           cp "$ICON_SOURCE" "$ICON_DEST"
           rm -f repo/duckstreams.apk
 
+          SIGNING_FINGERPRINT="$(keytool -printcert -jarfile "$APK" | awk -F': ' '/SHA256:/{gsub(":", "", $2); print tolower($2); exit}')"
+          [[ "$SIGNING_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]] || {
+            echo "Could not extract the APK signing certificate SHA-256 fingerprint";
+            exit 1;
+          }
+          cat > repo/repo.json <<EOF
+          {
+            "meta": {
+              "name": "DuckStreams Extension Repository",
+              "shortName": "DuckStreams",
+              "website": "https://github.com/kusokohei/Duckstreams-Extension",
+              "signingKeyFingerprint": "$SIGNING_FINGERPRINT"
+            }
+          }
+          EOF
+
           python3 - "$INFO" "$VERSION_NAME" repo/index.min.json <<'PY'
           import json
           import sys
@@ -218,6 +240,10 @@ jobs:
               raise SystemExit("Generated extension repository entry does not match DuckStreams v1.0")
           PY
           test -s repo/icon/eu.kanade.tachiyomi.animeextension.all.duckstreams.png || { echo "Published repository icon is missing"; exit 1; }
+          jq -e --arg fingerprint "$SIGNING_FINGERPRINT" '.meta.signingKeyFingerprint == $fingerprint' repo/repo.json >/dev/null || {
+            echo "Repository metadata does not match the APK signing fingerprint";
+            exit 1;
+          }
           cmp -s "$APK" repo/apk/duckstreams.apk || { echo "Repository APK differs from the verified build artifact"; exit 1; }
           python3 .github/scripts/verify-duckstreams-apk.py repo/apk/duckstreams.apk \
             --expected-version-code 8 --expected-version 16.8 --index repo/index.min.json
@@ -225,7 +251,7 @@ jobs:
           cd repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- duckstreams.apk index.min.json
+          git add -A -- duckstreams.apk index.min.json repo.json
           git add -f -- apk/duckstreams.apk icon/eu.kanade.tachiyomi.animeextension.all.duckstreams.png
           if git diff --cached --quiet; then
             echo "No changes to publish to the repo branch."

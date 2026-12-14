@@ -167,7 +167,7 @@ abstract class DuckStreams :
                         this.url = mediaUrl(MediaUrl(type, metadataType, id))
                         thumbnail_url = meta.poster
                         description = metadataDescription(meta.description, meta.releaseInfo, meta.imdbRating)
-                        fetch_type = if (type == "series") FetchType.Seasons else FetchType.Episodes
+                        fetch_type = FetchType.Episodes
                     }
                 }
         } catch (e: CancellationException) {
@@ -196,9 +196,10 @@ abstract class DuckStreams :
         fetchDetails: Boolean,
         fetchSeasons: Boolean,
     ): SAnimeSeasonUpdate {
-        val updatedAnime = if (fetchDetails) fetchAnimeDetails(anime) else anime
-        val updatedSeasons = if (fetchSeasons) fetchAnimeSeasons(updatedAnime) else seasons
-        return SAnimeSeasonUpdate(updatedAnime, updatedSeasons)
+        val updatedAnime = (if (fetchDetails) fetchAnimeDetails(anime) else anime).apply {
+            fetch_type = FetchType.Episodes
+        }
+        return SAnimeSeasonUpdate(updatedAnime, emptyList())
     }
 
     private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
@@ -213,7 +214,7 @@ abstract class DuckStreams :
                 meta.poster?.let { thumbnail_url = it }
                 (meta.background ?: meta.poster)?.let { background_url = it }
                 season_number = media.season?.toDouble() ?: season_number
-                fetch_type = if (media.type == "series" && media.season == null) FetchType.Seasons else FetchType.Episodes
+                fetch_type = FetchType.Episodes
             }
         } catch (e: CancellationException) {
             throw e
@@ -277,27 +278,6 @@ abstract class DuckStreams :
 
     // ============================== Episodes ==============================
 
-    private suspend fun fetchAnimeSeasons(anime: SAnime): List<SAnime> {
-        val media = resolveMediaUrl(anime) ?: return emptyList()
-        if (media.type != "series") return emptyList()
-
-        val videos = seriesVideos(media.metadataType, media.baseId)
-        return videos.mapNotNull { it.season }.distinct().sorted().map { season ->
-            SAnime.create().apply {
-                title = if (season == 0) "Specials" else "Season $season"
-                url = mediaUrl(media.copy(season = season, episode = null))
-                thumbnail_url = anime.thumbnail_url
-                background_url = anime.background_url
-                description = anime.description
-                genre = anime.genre
-                status = anime.status
-                season_number = season.toDouble()
-                fetch_type = FetchType.Episodes
-                initialized = true
-            }
-        }
-    }
-
     private suspend fun fetchAnimeEpisodes(anime: SAnime): List<SEpisode> {
         val media = resolveMediaUrl(anime)
             ?: throw IllegalStateException("This title has no playable metadata id. Try searching for it again.")
@@ -312,28 +292,19 @@ abstract class DuckStreams :
             )
         }
 
-        val videos = episodeVideosForSeason(seriesVideos(media.metadataType, media.baseId), media.season)
+        val videos = seriesVideos(media.metadataType, media.baseId)
 
         if (videos.isEmpty()) {
-            throw IllegalStateException("No episodes found for this series season.")
+            throw IllegalStateException("No episodes found for this series.")
         }
 
-        return videos.map { video ->
+        return numberEpisodesSequentially(videos).map { (number, video) ->
             val season = video.season ?: 0
             val episode = video.episode ?: 0
-            val episodeTitle = video.title?.takeIf { it.isNotBlank() }
-                ?: video.name?.takeIf { it.isNotBlank() }
-
             SEpisode.create().apply {
-                name = buildString {
-                    append(String.format(Locale.US, "S%02dE%02d", season, episode))
-                    if (episodeTitle != null) {
-                        append(" - ")
-                        append(episodeTitle)
-                    }
-                }
+                name = number.toString()
                 url = episodeMediaUrl(media, season, episode)
-                episode_number = episode.toFloat()
+                episode_number = number.toFloat()
                 summary = video.overview ?: video.description
                 preview_url = video.thumbnail
             }

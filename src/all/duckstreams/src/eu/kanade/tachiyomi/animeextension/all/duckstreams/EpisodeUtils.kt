@@ -7,7 +7,10 @@ import java.util.TimeZone
 
 internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> = mergeEpisodeVideos(System.currentTimeMillis(), *groups)
 
-internal fun episodeVideosForSeason(videos: List<VideoDto>, season: Int?): List<VideoDto> = videos.filter { season == null || it.season == season }
+internal fun numberEpisodesSequentially(videos: List<VideoDto>): List<Pair<Int, VideoDto>> =
+    videos.mapIndexed { index, video ->
+        (index + 1) to video
+    }
 
 internal fun mergeEpisodeVideos(nowMillis: Long, vararg groups: List<VideoDto>): List<VideoDto> {
     val validVideos = groups.asSequence().flatten()

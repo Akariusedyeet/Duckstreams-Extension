@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonTransformingSerializer
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.apache.commons.text.StringSubstitutor
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -221,6 +222,33 @@ data class StreamDto(
         return null
     }
 
+    internal fun toPlayableStreamUrl(): String? {
+        val httpUrl = url?.trim()?.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }
+        if (httpUrl != null) return httpUrl
+
+        val hash = infoHash?.trim()?.takeIf { INFO_HASH_REGEX.matches(it) } ?: return null
+        return buildString {
+            append("magnet:?xt=urn:btih:")
+            append(hash)
+            fileIdx?.takeIf { it >= 0 }?.let { append("&index=$it") }
+            (behaviorHints?.filename ?: name ?: title)?.takeIf { it.isNotBlank() }?.let {
+                append("&dn=")
+                append(URLEncoder.encode(it, "UTF-8"))
+            }
+            sources.orEmpty().forEach { source ->
+                val tracker = source.removePrefix("tracker:").removePrefix("dht:")
+                if (tracker.startsWith("udp://") || tracker.startsWith("http://") ||
+                    tracker.startsWith("https://") || tracker.startsWith("ws://")
+                ) {
+                    append("&tr=")
+                    append(URLEncoder.encode(tracker, "UTF-8"))
+                }
+            }
+        }
+    }
+
     @Serializable
     data class BehaviorHintDto(
         val proxyHeaders: ProxyHeaderDto? = null,
@@ -232,6 +260,10 @@ data class StreamDto(
         data class ProxyHeaderDto(
             val request: Map<String, String>? = null,
         )
+    }
+
+    companion object {
+        private val INFO_HASH_REGEX = Regex("(?i)(?:[0-9a-f]{40}|[a-z2-7]{32})")
     }
 }
 

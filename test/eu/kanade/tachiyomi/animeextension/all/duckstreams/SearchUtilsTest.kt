@@ -148,29 +148,56 @@ class SearchUtilsTest {
     }
 
     @Test
-    fun `episode numbering is continuous across specials and seasons`() {
-        val media = MediaUrl("series", "series", "show")
-        val videos = mergeEpisodeVideos(
-            listOf(
-                VideoDto(id = "special", season = 0, episode = 1),
-                VideoDto(id = "season-one-episode-one", season = 1, episode = 1),
-                VideoDto(id = "season-one-episode-two", season = 1, episode = 2),
-                VideoDto(id = "season-two-episode-one", season = 2, episode = 1),
-            ),
+    fun `anime episode numbering uses provider ids without sequential positions`() {
+        val media = MediaUrl("series", "anime", "kitsu:12")
+        val videos = listOf(
+            VideoDto(id = "kitsu:12:1025", season = 1, episode = 1),
+            VideoDto(id = "kitsu:12:1026", season = 1, episode = 2),
         )
 
-        val episodes = numberEpisodesSequentially(videos)
+        val numbers = videos.mapIndexed { index, video -> episodeNumber(video, index, isAnime = true) }
 
-        assertEquals(listOf(1, 2, 3, 4), episodes.map { it.first })
+        assertEquals(listOf(1025, 1026), numbers)
+        assertEquals("kitsu:12:1025", media.copy(videoId = videos.first().id).streamId)
+        assertEquals("series|anime|kitsu:12|e:1:1|v:kitsu:12:1025", episodeMediaUrl(media, 1, 1, videos.first().id))
+    }
+
+    @Test
+    fun `anime episode numbering falls back to metadata episode`() {
+        assertEquals(12, episodeNumber(VideoDto(id = "unknown", episode = 12), 0, isAnime = true))
+        assertEquals(null, episodeNumber(VideoDto(id = "unknown"), 0, isAnime = true))
+    }
+
+    @Test
+    fun `non anime episode numbering remains sequential`() {
+        assertEquals(1, episodeNumber(VideoDto(id = "s1e4", episode = 4), 0, isAnime = false))
+        assertEquals(2, episodeNumber(VideoDto(id = "s2e1", episode = 1), 1, isAnime = false))
+    }
+
+    @Test
+    fun `anime catalog type is recognized and normalized as series`() {
+        assertTrue("anime".isMediaType())
+        assertEquals("series", normalizeCatalogMediaType("anime"))
+        assertEquals("movie", normalizeCatalogMediaType("anime.movie"))
+        assertEquals("series", normalizeCatalogMediaType("anime.series"))
+    }
+
+    @Test
+    fun `magnet streams become playable URLs with encoded torrent metadata`() {
+        val stream = StreamDto(
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            fileIdx = 2,
+            name = "1080p English",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece 1080p.mkv"),
+            sources = listOf("tracker:udp://tracker.example:80/announce", "dht:unsupported"),
+        )
+
         assertEquals(
-            listOf(
-                "series|series|show|e:0:1",
-                "series|series|show|e:1:1",
-                "series|series|show|e:1:2",
-                "series|series|show|e:2:1",
-            ),
-            episodes.map { (_, video) -> episodeMediaUrl(media, video.season!!, video.episode!!) },
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&index=2&dn=One+Piece+1080p.mkv&tr=udp%3A%2F%2Ftracker.example%3A80%2Fannounce",
+            stream.toPlayableStreamUrl(),
         )
+        assertEquals("https://example.org/video.m3u8", StreamDto(url = "https://example.org/video.m3u8").toPlayableStreamUrl())
+        assertEquals(null, StreamDto(url = "javascript:alert(1)").toPlayableStreamUrl())
     }
 
     @Test

@@ -165,7 +165,13 @@ jobs:
           ' "$INFO" >/dev/null || { echo "Release metadata is invalid or is not DuckStreams v1.0"; exit 1; }
 
           VERSION_NAME="$(jq -r .versionName "$INFO")"
-          cp "$APK" repo/duckstreams.apk
+          ICON_SOURCE="src/all/duckstreams/res/mipmap-xhdpi/ic_launcher.png"
+          ICON_DEST="repo/icon/eu.kanade.tachiyomi.animeextension.all.duckstreams.png"
+          test -s "$ICON_SOURCE" || { echo "DuckStreams repository icon is missing"; exit 1; }
+          mkdir -p repo/apk repo/icon
+          cp "$APK" repo/apk/duckstreams.apk
+          cp "$ICON_SOURCE" "$ICON_DEST"
+          rm -f repo/duckstreams.apk
 
           python3 - "$INFO" "$VERSION_NAME" repo/index.min.json <<'PY'
           import json
@@ -211,14 +217,15 @@ jobs:
           if index[0].get("apk") != "duckstreams.apk" or index[0].get("version") != "16.8":
               raise SystemExit("Generated extension repository entry does not match DuckStreams v1.0")
           PY
-          cmp -s "$APK" repo/duckstreams.apk || { echo "Repository APK differs from the verified build artifact"; exit 1; }
-          python3 .github/scripts/verify-duckstreams-apk.py repo/duckstreams.apk \
+          test -s repo/icon/eu.kanade.tachiyomi.animeextension.all.duckstreams.png || { echo "Published repository icon is missing"; exit 1; }
+          cmp -s "$APK" repo/apk/duckstreams.apk || { echo "Repository APK differs from the verified build artifact"; exit 1; }
+          python3 .github/scripts/verify-duckstreams-apk.py repo/apk/duckstreams.apk \
             --expected-version-code 8 --expected-version 16.8 --index repo/index.min.json
 
           cd repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add duckstreams.apk index.min.json
+          git add -A -- duckstreams.apk apk/duckstreams.apk icon/eu.kanade.tachiyomi.animeextension.all.duckstreams.png index.min.json
           if git diff --cached --quiet; then
             echo "No changes to publish to the repo branch."
           else

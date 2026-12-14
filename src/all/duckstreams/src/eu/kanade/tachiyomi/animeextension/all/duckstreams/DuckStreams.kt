@@ -35,7 +35,6 @@ import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 

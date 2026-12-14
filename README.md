@@ -91,12 +91,12 @@ Metadata availability and completeness depend on the configured provider. A prov
 
 ## Release and build information
 
-The first product release is **DuckStreams v1.0**. The extension build system derives the APK version name from its API library version and version code: for this release the APK reports **16.7** (lib 16, version code 7). The product release tag and the host extension version therefore use different numbering schemes.
+The product release is **DuckStreams v1.0**. The release tag stays `v1.0`; the extension build version is separate and this update reports **16.8** (lib 16, version code 8).
 
 Maintainers can use **Actions → Release DuckStreams → Run workflow**:
 
 - Pushes and manual runs with publishing unchecked build and upload the `duckstreams-release` artifact only.
-- A manual run from `main` with **Publish APK to the extension repository and create GitHub release v1.0** checked publishes the APK/index to the `repo` branch and creates the GitHub release using the repository’s `RELEASE_NOTES.md`.
+- A manual run from `main` with **Publish extension version 16.8 and replace the APK on the existing v1.0 release** checked publishes the APK/index to the `repo` branch and replaces the APK asset on the existing GitHub release without changing its tag or release notes.
 - The publish option is intentionally opt-in. Review the selected branch and workflow run before enabling it.
 
 A signed release build requires Java 25, Android SDK, and the GitHub Actions secrets `ALIAS`, `KEY_STORE_PASSWORD`, `KEY_PASSWORD`, and `SIGNING_KEY`. Never commit a keystore, `local.properties`, or these credentials.

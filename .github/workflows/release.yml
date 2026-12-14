@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish APK to the extension repository and create GitHub release v1.0
+        description: Publish extension version 16.8 and replace the APK on the existing v1.0 release
         required: false
         type: boolean
         default: false
@@ -66,14 +66,16 @@ jobs:
           jq -e '
             .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
             (.versionName | type == "string" and length > 0) and
-            (.versionCode | type == "number" and . == 7) and
-            .versionName == "16.7" and
+            (.versionCode | type == "number" and . == 8) and
+            .versionName == "16.8" and
             (.sources | type == "array" and length > 0) and
             (.sources[0].id | type == "number" and . > 0)
           ' src/all/duckstreams/build/keiyoushi-source-info.json >/dev/null || {
             echo "Generated source metadata is missing required DuckStreams v1.0 fields";
             exit 1;
           }
+          python3 .github/scripts/verify-duckstreams-apk.py "${APKS[0]}" \
+            --expected-version-code 8 --expected-version 16.8
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
@@ -100,19 +102,25 @@ jobs:
       - name: Checkout release source
         uses: actions/checkout@v4
 
-      - name: Verify release tag is unused
+      - name: Verify existing v1.0 release and APK asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if git ls-remote --exit-code --tags origin refs/tags/v1.0 >/dev/null 2>&1; then
-            echo "Tag v1.0 already exists; refusing to overwrite the release."
+          git ls-remote --exit-code --tags origin refs/tags/v1.0 >/dev/null || {
+            echo "The v1.0 tag is missing; refusing to create or move it."
             exit 1
-          fi
-          if gh release view v1.0 >/dev/null 2>&1; then
-            echo "GitHub release v1.0 already exists; refusing to overwrite it."
+          }
+          gh release view v1.0 >/dev/null || {
+            echo "The existing GitHub release v1.0 could not be found."
             exit 1
-          fi
+          }
+          APK_ASSET_NAME="$(gh release view v1.0 --json assets --jq '[.assets[].name | select(endswith(".apk"))] | if length == 1 then .[0] else error("Expected exactly one APK asset on v1.0") end')"
+          [[ "$APK_ASSET_NAME" =~ ^[A-Za-z0-9._-]+\.apk$ ]] || {
+            echo "Existing v1.0 APK asset name is missing or unsafe."
+            exit 1
+          }
+          printf 'APK_ASSET_NAME=%s\n' "$APK_ASSET_NAME" >> "$GITHUB_ENV"
 
       - name: Create repo branch if missing
         run: |
@@ -150,8 +158,8 @@ jobs:
           jq -e '
             .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
             (.versionName | type == "string" and length > 0) and
-            (.versionCode | type == "number" and . == 7) and
-            .versionName == "16.7" and
+            (.versionCode | type == "number" and . == 8) and
+            .versionName == "16.8" and
             (.sources | type == "array" and length > 0) and
             (.sources[0].id | type == "number" and . > 0)
           ' "$INFO" >/dev/null || { echo "Release metadata is invalid or is not DuckStreams v1.0"; exit 1; }
@@ -200,9 +208,12 @@ jobs:
               index = json.load(index_file)
           if len(index) != 1 or index[0].get("pkg") != "eu.kanade.tachiyomi.animeextension.all.duckstreams":
               raise SystemExit("Generated extension repository index is invalid")
-          if index[0].get("apk") != "duckstreams.apk" or index[0].get("version") != "16.7":
+          if index[0].get("apk") != "duckstreams.apk" or index[0].get("version") != "16.8":
               raise SystemExit("Generated extension repository entry does not match DuckStreams v1.0")
           PY
+          cmp -s "$APK" repo/duckstreams.apk || { echo "Repository APK differs from the verified build artifact"; exit 1; }
+          python3 .github/scripts/verify-duckstreams-apk.py repo/duckstreams.apk \
+            --expected-version-code 8 --expected-version 16.8 --index repo/index.min.json
 
           cd repo
           git config user.name "github-actions[bot]"
@@ -211,18 +222,19 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to publish to the repo branch."
           else
-            git commit -m "Publish DuckStreams v1.0"
+            git commit -m "Publish DuckStreams v1.0 APK (16.8)"
             git push origin HEAD:repo
           fi
 
-      - name: Create GitHub release
+      - name: Replace APK on existing v1.0 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APK="$(find apk -type f -name '*.apk' -print -quit)"
           test -s "$APK" || { echo "Release APK is missing"; exit 1; }
-          gh release create v1.0 "$APK" \
-            --target "$GITHUB_SHA" \
-            --title "DuckStreams v1.0" \
-            --notes-file RELEASE_NOTES.md
+          test -n "${APK_ASSET_NAME:-}" || { echo "Existing v1.0 APK asset name is missing"; exit 1; }
+          mkdir -p release-assets
+          RELEASE_APK="release-assets/$APK_ASSET_NAME"
+          cp "$APK" "$RELEASE_APK"
+          gh release upload v1.0 "$RELEASE_APK" --clobber

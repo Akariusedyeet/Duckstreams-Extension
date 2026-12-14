@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish extension version 16.8 and replace the APK on the existing v1.0 release
+        description: Publish extension version 16.9 and replace the APK on the existing v1.0 release
         required: false
         type: boolean
         default: false
@@ -84,7 +84,7 @@ jobs:
             .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
             (.versionName | type == "string" and length > 0) and
             (.versionCode | type == "number" and . == 9) and
-            .versionName == "16.8" and
+            .versionName == "16.9" and
             (.sources | type == "array" and length > 0) and
             (.sources[0].id | type == "number" and . > 0)
           ' src/all/duckstreams/build/keiyoushi-source-info.json >/dev/null || {
@@ -92,7 +92,7 @@ jobs:
             exit 1;
           }
           python3 .github/scripts/verify-duckstreams-apk.py "${APKS[0]}" \
-            --expected-version-code 9 --expected-version 16.8
+            --expected-version-code 9 --expected-version 16.9
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
@@ -178,7 +178,7 @@ jobs:
             .packageName == "eu.kanade.tachiyomi.animeextension.all.duckstreams" and
             (.versionName | type == "string" and length > 0) and
             (.versionCode | type == "number" and . == 9) and
-            .versionName == "16.8" and
+            .versionName == "16.9" and
             (.sources | type == "array" and length > 0) and
             (.sources[0].id | type == "number" and . > 0)
           ' "$INFO" >/dev/null || { echo "Release metadata is invalid or is not DuckStreams v1.0"; exit 1; }
@@ -248,7 +248,7 @@ jobs:
               index = json.load(index_file)
           if len(index) != 1 or index[0].get("pkg") != "eu.kanade.tachiyomi.animeextension.all.duckstreams":
               raise SystemExit("Generated extension repository index is invalid")
-          if index[0].get("apk") != "duckstreams.apk" or index[0].get("version") != "16.8":
+          if index[0].get("apk") != "duckstreams.apk" or index[0].get("version") != "16.9":
               raise SystemExit("Generated extension repository entry does not match DuckStreams v1.0")
           PY
           test -s repo/icon/eu.kanade.tachiyomi.animeextension.all.duckstreams.png || { echo "Published repository icon is missing"; exit 1; }
@@ -258,7 +258,7 @@ jobs:
           }
           cmp -s "$APK" repo/apk/duckstreams.apk || { echo "Repository APK differs from the verified build artifact"; exit 1; }
           python3 .github/scripts/verify-duckstreams-apk.py repo/apk/duckstreams.apk \
-            --expected-version-code 9 --expected-version 16.8 --index repo/index.min.json
+            --expected-version-code 9 --expected-version 16.9 --index repo/index.min.json
 
           cd repo
           git config user.name "github-actions[bot]"
@@ -268,7 +268,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to publish to the repo branch."
           else
-            git commit -m "Publish DuckStreams v1.0 APK (16.8)"
+            git commit -m "Publish DuckStreams v1.0 APK (16.9)"
             git push origin HEAD:repo
           fi
 

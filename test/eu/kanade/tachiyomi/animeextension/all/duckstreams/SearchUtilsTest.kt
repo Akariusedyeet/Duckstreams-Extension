@@ -75,7 +75,6 @@ class SearchUtilsTest {
     @Test
     fun `episode merge preserves unlabelled season zero entries with regular seasons`() {
         val videos = mergeEpisodeVideos(
-            1_796_169_600_000L,
             listOf(
                 VideoDto(id = "empty-special", season = 0, episode = 1),
                 VideoDto(id = "named-special", season = 0, episode = 2, title = "OVA"),
@@ -87,30 +86,39 @@ class SearchUtilsTest {
     }
 
     @Test
-    fun `episode merge removes future episodes and retains aired entries`() {
-        val now = 1_796_169_600_000L
+    fun `episode merge keeps unaired episodes`() {
         val videos = mergeEpisodeVideos(
-            now,
             listOf(
                 VideoDto(id = "aired", season = 1, episode = 1, released = "2026-12-01T00:00:00.000Z"),
                 VideoDto(id = "unreleased", season = 1, episode = 2, released = "2026-12-31T00:00:00.000Z"),
                 VideoDto(id = "no-date", season = 1, episode = 3),
             ),
         )
-
-        assertEquals(listOf("aired", "no-date"), videos.map { it.id })
+        assertEquals(listOf("aired", "unreleased", "no-date"), videos.map { it.id })
     }
 
     @Test
-    fun `episode merge retains duplicate if any metadata source marks it aired`() {
-        val now = 1_796_169_600_000L
-        val videos = mergeEpisodeVideos(
-            now,
-            listOf(VideoDto(id = "future", season = 1, episode = 1, released = "2026-12-31T00:00:00.000Z")),
-            listOf(VideoDto(id = "aired", season = 1, episode = 1, released = "2026-12-01T00:00:00.000Z")),
-        )
+    fun `filename matching is strict and rejects packs and ranges`() {
+        assertTrue(filenameMatchesEpisode("Overgeared.S01E01", 1, 1))
+        assertTrue(filenameMatchesEpisode("Overgeared - 01", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared.S01E11", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared [Cap.101]", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared.S01E01-E11", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared 01-10", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared S01", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared.S01.1080p", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared Batch", 1, 1))
+        assertFalse(filenameMatchesEpisode("Overgeared Complete", 1, 1))
+    }
 
-        assertEquals(listOf("aired"), videos.map { it.id })
+    @Test
+    fun `one piece absolute and tvdb numbering`() {
+        assertTrue(filenameMatchesEpisode("One Piece - 1025", null, 1025))
+        assertTrue(filenameMatchesEpisode("One Piece e1025", null, 1025))
+        assertFalse(filenameMatchesEpisode("One Piece - 134", null, 1025))
+        assertFalse(filenameMatchesEpisode("One Piece - 10250", null, 1025))
+        assertFalse(filenameMatchesEpisode("Season 21/One Piece S21E134", null, 1025))
+        assertTrue(filenameMatchesEpisode("One Piece S21E134", 21, 134))
     }
 
     @Test
@@ -179,6 +187,25 @@ class SearchUtilsTest {
         assertEquals(1025F, episodes.single().episode_number)
         assertTrue(episodes.single().url.contains("e:1:1025|v:kitsu:12:1025"))
         assertEquals("One Piece", episodes.single().name)
+    }
+
+    @Test
+    fun `anime numbering fallback only applies to long or multi season non anime ids`() {
+        val oneSeason = MetaDto(
+            type = "series",
+            genres = listOf("Anime"),
+            videos = (1..12).map { VideoDto(id = "tt0388629:1:$it", season = 1, episode = it) },
+        )
+        val longRunning = MetaDto(
+            type = "series",
+            genres = listOf("Anime"),
+            videos = (1..27).map { VideoDto(id = "tt0388629:1:$it", season = 1, episode = it) },
+        )
+        val media = MediaUrl("series", "series", "tt0388629")
+
+        assertFalse(oneSeason.needsAnimeNumbering(media))
+        assertTrue(longRunning.needsAnimeNumbering(media))
+        assertFalse(longRunning.needsAnimeNumbering(media.copy(baseId = "kitsu:12")))
     }
 
     @Test
@@ -275,6 +302,15 @@ class SearchUtilsTest {
             stream.copy(behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 134 - title.mkv"))
                 .matchesExpectedEpisode(expected),
         )
+
+        val singleFileTorrent = StreamDto(
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "Overgeared.S01E01.mkv"),
+            streamData = StreamDto.StreamDataDto(
+                torrent = StreamDto.StreamDataDto.TorrentDto(fileIdx = 2, title = "Overgeared.S01E01.mkv"),
+            ),
+        )
+        assertTrue(singleFileTorrent.matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)))
     }
 
     @Test
@@ -297,6 +333,10 @@ class SearchUtilsTest {
         assertEquals("Anime Time", streamReleaseGroup(animeTime))
         assertEquals("1337x", streamIndexer(animeTime))
         assertEquals(null, streamReleaseGroup(StreamDto(behaviorHints = StreamDto.BehaviorHintDto(filename = "[1080p][HEVC] x.mkv"))))
+        assertEquals(
+            null,
+            streamReleaseGroup(StreamDto(behaviorHints = StreamDto.BehaviorHintDto(filename = "[1712E191] One Piece - 1025.mkv"))),
+        )
     }
 
     @Test

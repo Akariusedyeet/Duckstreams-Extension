@@ -37,7 +37,7 @@ jobs:
           gradle-version: 9.7.1
 
       - name: Run DuckStreams unit tests
-        run: gradle :src:all:duckstreams:testDebugUnitTest
+        run: gradle :src:all:duckstreams:testDebugUnitTest -x :src:all:duckstreams:kspDebugUnitTestKotlin
 
       - name: Prepare signing key
         env:

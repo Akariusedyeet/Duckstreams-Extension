@@ -129,6 +129,81 @@ class SearchUtilsTest {
     }
 
     @Test
+    fun `unavailable placeholder seasons are dropped from the episode list`() {
+        val videos = listOf(
+            VideoDto(
+                id = "tt12343534:1:1",
+                season = 1,
+                episode = 1,
+                title = "Ryomen Sukuna",
+                available = true,
+                released = "2020-10-03T00:00:00.000Z",
+            ),
+            VideoDto(
+                id = "tt12343534:1:2",
+                season = 1,
+                episode = 2,
+                title = "For Myself",
+                available = true,
+                released = "2020-10-10T00:00:00.000Z",
+            ),
+            VideoDto(
+                id = "tt12343534:2:1",
+                season = 2,
+                episode = 1,
+                title = "Hidden Inventory",
+                available = true,
+                released = "2023-07-06T00:00:00.000Z",
+            ),
+            VideoDto(id = "tt12343534:4:1", season = 4, episode = 1, title = "Episode 1", available = false),
+        )
+        val episodes = buildEpisodeList(
+            MetaDto(id = "tt12343534", type = "series", genres = listOf("Anime"), videos = videos),
+            MediaUrl("series", "series", "tt12343534"),
+        )
+
+        assertEquals(listOf(1F, 2F, 3F), episodes.map { it.episode_number })
+        assertFalse(episodes.any { it.name.startsWith("Season 4") })
+    }
+
+    @Test
+    fun `unavailable placeholder episodes inside a real season are dropped`() {
+        val videos = listOf(
+            VideoDto(id = "tt4508902:3:1", season = 3, episode = 1, title = "Waking Up to a Nightmare", available = true),
+            VideoDto(id = "tt4508902:3:2", season = 3, episode = 2, title = "Unfathomable", available = true),
+            VideoDto(id = "tt4508902:3:13", season = 3, episode = 13, title = "Episode 13", available = false),
+        )
+        val episodes = buildEpisodeList(
+            MetaDto(id = "tt4508902", type = "series", videos = videos),
+            MediaUrl("series", "series", "tt4508902"),
+        )
+
+        assertEquals(listOf("Waking Up to a Nightmare", "Unfathomable"), episodes.map { it.name })
+    }
+
+    @Test
+    fun `scheduled unavailable episodes with release dates are kept`() {
+        val videos = listOf(
+            VideoDto(id = "tt1:1:1", season = 1, episode = 1, title = "Pilot", available = true),
+            VideoDto(
+                id = "tt1:1:2",
+                season = 1,
+                episode = 2,
+                title = "Next Week",
+                available = false,
+                released = "2027-01-07T00:00:00.000Z",
+            ),
+            VideoDto(id = "tt1:1:3", season = 1, episode = 3, title = "Episode 3", available = false),
+        )
+        val episodes = buildEpisodeList(
+            MetaDto(id = "tt1", type = "series", videos = videos),
+            MediaUrl("series", "series", "tt1"),
+        )
+
+        assertEquals(listOf("Pilot", "Next Week"), episodes.map { it.name })
+    }
+
+    @Test
     fun `filename matching is strict and rejects packs and ranges`() {
         assertTrue(filenameMatchesEpisode("Overgeared.S01E01", 1, 1))
         assertTrue(filenameMatchesEpisode("Overgeared - 01", 1, 1))
@@ -610,13 +685,12 @@ class SearchUtilsTest {
             bitrate = "8.5 Mbps",
             size = "1.4 GB",
             format = "MKV",
-            language = "English",
-            addon = "AIOStreams",
+            language = "EN/JA",
             isTorrent = true,
         )
         assertEquals(
-            "◈ 1080p FHD  ·  ▤ 1.4 GB  ·  ◎ English  ·  ⇅ Torrent\n" +
-                "» 8.5 Mbps  ·  ▭ MKV  ·  ▪ NC-Raws  ·  ◉ NyaaSi  ·  ◇ AIOStreams",
+            "◈ 1080p FHD  ·  ▤ 1.4 GB  ·  ◎ EN/JA  ·  ⇅ Torrent\n" +
+                "▭ MKV  ·  ▪ NC-Raws  ·  ◉ NyaaSi",
             torrentTitle,
         )
         val directTitle = formatStreamVideoTitle(
@@ -626,18 +700,21 @@ class SearchUtilsTest {
             bitrate = null,
             size = null,
             format = "MP4",
-            language = "Japanese",
-            addon = "AIOStreams",
+            language = "JA",
         )
         assertEquals(
-            "◈ 720p HD  ·  ◎ Japanese  ·  ↗ HTTP\n▭ MP4  ·  ◉ NyaaSi  ·  ◇ AIOStreams",
+            "◈ 720p HD  ·  ◎ JA  ·  ↗ HTTP\n▭ MP4  ·  ◉ NyaaSi",
             directTitle,
         )
         assertEquals(
             "◈ 1080p FHD  ·  ⇅ Torrent\n◉ NyaaSi",
-            formatStreamVideoTitle(null, "NyaaSi", "1080p FHD", null, null, null, null, "NyaaSi", isTorrent = true),
+            formatStreamVideoTitle(null, "NyaaSi", "1080p FHD", null, null, null, null, isTorrent = true),
         )
-        assertEquals("Video", formatStreamVideoTitle(null, null, null, null, null, null, null, null))
+        assertEquals(
+            "◈ 1080p FHD  ·  ↗ HTTP\n» 8.5 Mbps",
+            formatStreamVideoTitle(null, null, "1080p FHD", "8.5 Mbps", null, null, null),
+        )
+        assertEquals("Video", formatStreamVideoTitle(null, null, null, null, null, null, null))
     }
 
     @Test
@@ -649,19 +726,18 @@ class SearchUtilsTest {
             bitrate = "8.5 Mbps",
             size = "1.4 GB",
             format = "MKV",
-            language = "English",
-            addon = "AIOStreams",
+            language = "EN/JA",
             isTorrent = true,
             style = StreamTitleStyle.EMOJI,
         )
         assertEquals(
-            "🎬 1080p FHD  •  📦 1.4 GB  •  🗣️ English  •  🧲 Torrent\n" +
-                "⚡ 8.5 Mbps  •  🎞️ MKV  •  🏷️ NC-Raws  •  📡 NyaaSi  •  🧩 AIOStreams",
+            "🎬 1080p FHD  •  📦 1.4 GB  •  🗣️ EN/JA  •  🧲 Torrent\n" +
+                "🎞️ MKV  •  🏷️ NC-Raws  •  📡 NyaaSi",
             torrentTitle,
         )
         assertEquals(
             "🎬 Video",
-            formatStreamVideoTitle(null, null, null, null, null, null, null, null, style = StreamTitleStyle.EMOJI),
+            formatStreamVideoTitle(null, null, null, null, null, null, null, style = StreamTitleStyle.EMOJI),
         )
     }
 
@@ -674,6 +750,7 @@ class SearchUtilsTest {
         assertEquals(listOf("ja"), languages.map { it.code })
         assertFalse(preferredLanguageMatches(languages, "en"))
         assertEquals("Japanese", languageLabel(languages, emptyList()))
+        assertEquals("JA", languageLabel(languages, emptyList(), compact = true))
         assertTrue(detectStreamLanguages(listOf("Hi10P release • it looks good")).isEmpty())
     }
 
@@ -685,5 +762,6 @@ class SearchUtilsTest {
         assertEquals(listOf("en", "ja"), languages.map { it.code })
         assertTrue(preferredLanguageMatches(languages, "en-US"))
         assertEquals("English / Japanese • Dual audio", languageLabel(languages, texts))
+        assertEquals("EN/JA • Dual audio", languageLabel(languages, texts, compact = true))
     }
 }

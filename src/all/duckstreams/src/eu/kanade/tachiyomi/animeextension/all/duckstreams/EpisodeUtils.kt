@@ -85,7 +85,9 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
     } else {
         rawVideos
     }
-    val regular = mergeEpisodeVideos(videos).filter { (it.season ?: 0) != 0 }
+    val regular = dropPlaceholderEpisodes(
+        mergeEpisodeVideos(videos).filter { (it.season ?: 0) != 0 },
+    )
     val numbers = episodeNumbers(regular, isAnime, media.baseId)
 
     return regular.mapIndexedNotNull { index, video ->
@@ -256,7 +258,6 @@ internal fun formatStreamVideoTitle(
     size: String?,
     format: String?,
     language: String?,
-    addon: String?,
     isTorrent: Boolean = false,
     style: StreamTitleStyle = StreamTitleStyle.MINIMAL,
 ): String {
@@ -267,8 +268,10 @@ internal fun formatStreamVideoTitle(
     }
 
     val sourceType = if (isTorrent) "Torrent" else "HTTP"
-    val hasDetails = listOf(releaseGroup, indexer, resolution, bitrate, size, format, language, addon)
+    val hasDetails = listOf(releaseGroup, indexer, resolution, bitrate, size, format, language)
         .any { !it.isNullOrBlank() }
+    // Bitrate is derived from size and duration, so only show it when size is missing.
+    val detailBitrate = bitrate.takeIf { size.isNullOrBlank() }
 
     // Two scannable lines: what it is first, then technical details and origin.
     return when (style) {
@@ -282,11 +285,10 @@ internal fun formatStreamVideoTitle(
                 if (hasDetails) part(if (isTorrent) "⇅" else "↗", sourceType) else null,
             )
             val secondary = listOfNotNull(
-                part("»", bitrate),
+                part("»", detailBitrate),
                 part("▭", format),
                 part("▪", releaseGroup),
                 part("◉", indexer),
-                part("◇", addon),
             )
             listOf(primary, secondary)
                 .map { it.joinToString("  ·  ") }
@@ -303,11 +305,10 @@ internal fun formatStreamVideoTitle(
                 if (hasDetails) part(if (isTorrent) "🧲" else "🌐", sourceType) else null,
             )
             val secondary = listOfNotNull(
-                part("⚡", bitrate),
+                part("⚡", detailBitrate),
                 part("🎞️", format),
                 part("🏷️", releaseGroup),
                 part("📡", indexer),
-                part("🧩", addon),
             )
             listOf(primary, secondary)
                 .map { it.joinToString("  •  ") }
@@ -316,6 +317,31 @@ internal fun formatStreamVideoTitle(
                 .ifBlank { "🎬 Video" }
         }
     }
+}
+
+private val PLACEHOLDER_EPISODE_TITLE = Regex("(?i)^(?:episode|ep\\.?)\\s*\\d+$")
+
+private fun VideoDto.isPlaceholderEpisode(): Boolean {
+    val episodeTitle = sequenceOf(title, name)
+        .mapNotNull { it?.trim() }
+        .firstOrNull(String::isNotEmpty)
+    val genericTitle = episodeTitle == null || PLACEHOLDER_EPISODE_TITLE.matches(episodeTitle)
+    return available == false &&
+        released.isNullOrBlank() &&
+        overview.isNullOrBlank() &&
+        description.isNullOrBlank() &&
+        genericTitle
+}
+
+/**
+ * Metadata providers sometimes list an announced next season (or unaired episodes) as unavailable
+ * placeholder entries ("Episode 1", no air date, no overview). Drop those while keeping real
+ * episodes. If everything is a placeholder, keep the list so the series still opens.
+ */
+internal fun dropPlaceholderEpisodes(videos: List<VideoDto>): List<VideoDto> {
+    if (videos.isEmpty()) return videos
+    val filtered = videos.filterNot(VideoDto::isPlaceholderEpisode)
+    return filtered.ifEmpty { videos }
 }
 
 internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> {

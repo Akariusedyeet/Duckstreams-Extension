@@ -107,13 +107,18 @@ internal fun languageCode(value: String): String? {
     return LANGUAGE_ALIASES[base] ?: base.takeIf { LANGUAGE_CODE_REGEX.matches(it) }
 }
 
-internal fun languageLabel(languages: List<StreamLanguage>, texts: List<String>): String? {
-    val labels = languages.map { it.label }.distinct()
+internal fun languageLabel(
+    languages: List<StreamLanguage>,
+    texts: List<String>,
+    compact: Boolean = false,
+): String? {
+    val labels = languages.map { if (compact) it.code.uppercase(Locale.ROOT) else it.label }.distinct()
     val dualAudio = texts.any { DUAL_AUDIO_REGEX.containsMatchIn(it) }
+    val separator = if (compact) "/" else " / "
     return when {
         labels.isEmpty() && dualAudio -> "Dual audio"
         labels.isEmpty() -> null
-        dualAudio -> "${labels.joinToString(" / ")} • Dual audio"
-        else -> labels.joinToString(" / ")
+        dualAudio -> "${labels.joinToString(separator)} • Dual audio"
+        else -> labels.joinToString(separator)
     }
 }

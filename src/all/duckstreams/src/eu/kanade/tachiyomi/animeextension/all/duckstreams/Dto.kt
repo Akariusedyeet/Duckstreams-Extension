@@ -94,6 +94,7 @@ data class VideoDto(
     val name: String? = null,
     val episode: Int? = null,
     val released: String? = null,
+    val available: Boolean? = null,
 
     val season: Int? = null,
     val description: String? = null,

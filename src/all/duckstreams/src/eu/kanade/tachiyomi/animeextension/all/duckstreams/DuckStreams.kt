@@ -324,7 +324,7 @@ abstract class DuckStreams :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
         Hoster(
             hosterUrl = episode.url,
-            hosterName = "DuckStreams",
+            hosterName = "Duck Streams",
             videoList = fetchEpisodeVideos(episode),
         ),
     )
@@ -362,7 +362,7 @@ abstract class DuckStreams :
         var p2pKept = 0
         var p2pDropped = 0
         val candidates = streams.mapNotNull { stream ->
-            val candidate = stream.toCandidate(addon.manifest.name, expected, media.type == "movie")
+            val candidate = stream.toCandidate(expected, media.type == "movie")
             if (candidate == null) {
                 null
             } else if (!candidate.isTorrent &&
@@ -512,7 +512,6 @@ abstract class DuckStreams :
     }
 
     private fun StreamDto.toCandidate(
-        addonName: String,
         expected: ExpectedEpisode,
         isMovie: Boolean,
     ): StreamCandidate? {
@@ -524,7 +523,7 @@ abstract class DuckStreams :
         val languageTexts = listOfNotNull(name, title, behaviorHints?.filename, description)
         val streamText = languageTexts.joinToString(" ")
         val detectedLanguages = detectStreamLanguages(languageTexts)
-        val streamLanguageLabel = languageLabel(detectedLanguages, languageTexts)
+        val streamLanguageLabel = languageLabel(detectedLanguages, languageTexts, compact = true)
         val preferredLanguage = preferences.preferredLanguage
         val resolutionLabel = sequenceOf(
             quality?.asText(),
@@ -569,7 +568,6 @@ abstract class DuckStreams :
             size = sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
             format = formatLabel,
             language = streamLanguageLabel,
-            addon = addonName.takeIf { it.isNotBlank() },
             isTorrent = isTorrent,
             style = preferences.titleStyle,
         ) + if (isTorrent && !episodeMatch && preferences.showUnverifiedTorrents) {
@@ -731,7 +729,7 @@ abstract class DuckStreams :
     private var SharedPreferences.titleStyleName by preferences.delegate(PREF_TITLE_STYLE_KEY, TITLE_STYLE_MINIMAL)
     private val SharedPreferences.titleStyle: StreamTitleStyle
         get() = if (titleStyleName == TITLE_STYLE_EMOJI) StreamTitleStyle.EMOJI else StreamTitleStyle.MINIMAL
-    private var SharedPreferences.showStreamDiagnostics by preferences.delegate(PREF_DIAGNOSTICS_KEY, true)
+    private var SharedPreferences.showStreamDiagnostics by preferences.delegate(PREF_DIAGNOSTICS_KEY, false)
 
     private var SharedPreferences.showUnverifiedTorrents by preferences.delegate(PREF_UNVERIFIED_TORRENTS_KEY, false)
 
@@ -797,7 +795,7 @@ abstract class DuckStreams :
             SwitchPreferenceCompat(screen.context).apply {
                 key = PREF_DIAGNOSTICS_KEY
                 title = "Show stream diagnostics"
-                setDefaultValue(true)
+                setDefaultValue(false)
             },
         )
 

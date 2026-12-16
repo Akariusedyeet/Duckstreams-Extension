@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ResourceDto
 import eu.kanade.tachiyomi.animesource.model.Track
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.URLEncoder
 import java.util.Locale
 
 internal const val OPEN_SUBTITLES_V3_MANIFEST = "https://opensubtitles-v3.strem.io/manifest.json"
@@ -33,13 +34,99 @@ internal fun subtitleRequestIds(media: MediaUrl, imdbId: String?): List<String> 
 
     val imdb = normalizeImdbId(imdbId) ?: normalizeImdbId(media.baseId) ?: normalizeImdbId(media.videoId)
     if (imdb != null) {
-        when {
-            media.type == "movie" -> ids.add(imdb)
-            media.type == "series" && media.season != null && media.episode != null ->
-                ids.add("$imdb:${media.season}:${media.episode}")
+        when (media.type) {
+            "movie" -> ids.add(imdb)
+            "series" -> {
+                if (media.season != null && media.episode != null) {
+                    ids.add("$imdb:${media.season}:${media.episode}")
+                }
+                // OpenSubtitles indexes long-running anime (One Piece, Naruto, ...) by absolute
+                // episode number under season 1, even when the metadata uses TVDB seasons.
+                absoluteAnimeEpisode(media)?.let { ids.add("$imdb:1:$it") }
+            }
         }
     }
     return ids.toList()
+}
+
+internal fun absoluteAnimeEpisode(media: MediaUrl): Int? {
+    val match = media.videoId?.let(ANIME_EPISODE_ID::matchEntire) ?: return null
+    val episode = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    return episode.takeIf { media.episode == null || it != media.episode }
+}
+
+internal data class ReleaseSubtitleExtras(
+    val filename: String? = null,
+    val videoHash: String? = null,
+    val videoSize: Long? = null,
+) {
+    fun normalizedOrNull(): ReleaseSubtitleExtras? {
+        val normalized = ReleaseSubtitleExtras(
+            filename = filename?.trim()?.takeIf(String::isNotEmpty),
+            videoHash = videoHash?.trim()?.takeIf(String::isNotEmpty),
+            videoSize = videoSize?.takeIf { it > 0 },
+        )
+        return normalized.takeIf { !it.isEmpty }
+    }
+
+    val isEmpty: Boolean
+        get() = filename.isNullOrBlank() &&
+            videoHash.isNullOrBlank() &&
+            (videoSize == null || videoSize <= 0)
+
+    fun cacheKey(): String = listOf(
+        filename.orEmpty(),
+        videoHash.orEmpty(),
+        videoSize?.toString().orEmpty(),
+    ).joinToString("|")
+
+    fun toPathExtras(): String? = normalizedOrNull()?.let { extras ->
+        buildList {
+            extras.filename?.let { add("filename=${encodeSubtitleExtraValue(it)}") }
+            extras.videoHash?.let { add("videoHash=${encodeSubtitleExtraValue(it)}") }
+            extras.videoSize?.let { add("videoSize=$it") }
+        }.joinToString("&").takeIf(String::isNotEmpty)
+    }
+}
+
+internal fun StreamDto.releaseSubtitleExtras(): ReleaseSubtitleExtras? {
+    val hints = behaviorHints
+    val torrentTitle = streamData?.torrent?.title
+        ?.takeIf { streamData.parsedFile?.seasonPack != true }
+    val filename = sequenceOf(hints?.filename, streamData?.filename, torrentTitle)
+        .mapNotNull { it?.trim() }
+        .firstOrNull(String::isNotEmpty)
+
+    return ReleaseSubtitleExtras(
+        filename = filename,
+        videoHash = hints?.videoHash,
+        videoSize = hints?.videoSize,
+    ).normalizedOrNull()
+}
+
+internal fun subtitleBaseDirectory(url: HttpUrl): HttpUrl = if (url.encodedPath.endsWith("/")) {
+    url
+} else {
+    url.newBuilder().addPathSegment("").build()
+}
+
+internal fun subtitleRequestUrl(
+    addonBaseUrl: HttpUrl,
+    mediaType: String,
+    requestId: String,
+    extras: ReleaseSubtitleExtras? = null,
+): HttpUrl {
+    val builder = addonBaseUrl.newBuilder()
+        .addPathSegment("subtitles")
+        .addPathSegment(mediaType)
+    val pathExtras = extras?.toPathExtras()
+    if (pathExtras.isNullOrEmpty()) {
+        return builder.addPathSegment("$requestId.json").build()
+    }
+    return builder
+        .addPathSegment(requestId)
+        .addEncodedPathSegment("$pathExtras.json")
+        .build()
 }
 
 internal fun resolveSubtitleUrl(baseUrl: HttpUrl, rawUrl: String?): HttpUrl? {
@@ -48,7 +135,12 @@ internal fun resolveSubtitleUrl(baseUrl: HttpUrl, rawUrl: String?): HttpUrl? {
     return resolved.takeIf { it.scheme == "https" || it.scheme == "http" }
 }
 
-internal fun subtitleTracks(result: SubtitleResultDto, baseUrl: HttpUrl): List<Track> = result.subtitles.orEmpty().mapNotNull { subtitle ->
+internal fun subtitleTracks(result: SubtitleResultDto, baseUrl: HttpUrl): List<Track> = subtitleTracks(result.subtitles, baseUrl)
+
+internal fun subtitleTracks(
+    subtitles: List<SubtitleResultDto.SubtitleDto>?,
+    baseUrl: HttpUrl,
+): List<Track> = subtitles.orEmpty().mapNotNull { subtitle ->
     val url = resolveSubtitleUrl(baseUrl, subtitle.url) ?: return@mapNotNull null
     val lang = sequenceOf(subtitle.lang, subtitle.language, subtitle.label)
         .mapNotNull { it?.trim() }
@@ -57,7 +149,15 @@ internal fun subtitleTracks(result: SubtitleResultDto, baseUrl: HttpUrl): List<T
     Track(url.toString(), lang)
 }
 
+internal fun mergeSubtitleTracks(
+    perStreamTracks: List<Track>,
+    fallbackTracks: List<Track>,
+    language: String,
+): List<Track> = finalizeSubtitleTracks(perStreamTracks + fallbackTracks, language)
+
 internal fun finalizeSubtitleTracks(tracks: List<Track>, language: String): List<Track> = tracks.distinctBy { it.url to it.lang.lowercase(Locale.ROOT) }
     .sortedBy { if (it.lang.matchesLanguage(language)) 0 else 1 }
+
+private fun encodeSubtitleExtraValue(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
 private val IMDB_ID_REGEX = Regex("^tt\\d+$", RegexOption.IGNORE_CASE)

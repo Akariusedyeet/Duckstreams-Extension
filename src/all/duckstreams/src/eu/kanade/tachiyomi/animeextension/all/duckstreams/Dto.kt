@@ -166,6 +166,9 @@ data class StreamDto(
     val url: String? = null,
     val behaviorHints: BehaviorHintDto? = null,
     val streamData: StreamDataDto? = null,
+
+    // Subtitles attached to the release by the stream addon
+    val subtitles: List<SubtitleResultDto.SubtitleDto>? = null,
 ) {
     fun toVideo(serverUrl: String?, hosterData: String): Video? {
         val (type, id) = hosterData.split("-", limit = 2)

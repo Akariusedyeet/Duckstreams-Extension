@@ -119,6 +119,8 @@ class SearchUtilsTest {
         assertFalse(filenameMatchesEpisode("One Piece - 10250", null, 1025))
         assertFalse(filenameMatchesEpisode("Season 21/One Piece S21E134", null, 1025))
         assertTrue(filenameMatchesEpisode("One Piece S21E134", 21, 134))
+        assertTrue(filenameMatchesEpisode("One Piece S21E134.mkv", ExpectedEpisode(1025, 21, 134)))
+        assertFalse(filenameMatchesEpisode("One Piece S20E134.mkv", ExpectedEpisode(1025, 21, 134)))
     }
 
     @Test
@@ -155,6 +157,11 @@ class SearchUtilsTest {
         assertEquals(media, parseMediaUrl(url))
         val videoUrl = episodeMediaUrl(media, 21, 134, "kitsu:12:1025")
         assertEquals("kitsu:12:1025", parseMediaUrl(videoUrl)?.videoId)
+        assertEquals("kitsu:12:1025", parseMediaUrl(videoUrl)?.streamId)
+        assertEquals(
+            ExpectedEpisode(1025, 21, 134),
+            expectedEpisode(parseMediaUrl(videoUrl)!!),
+        )
     }
 
     @Test
@@ -293,13 +300,18 @@ class SearchUtilsTest {
         assertFalse(filenameMatchesEpisode("One Piece - 1025.mkv", tvdbExpected))
         assertTrue(filenameMatchesEpisode("One Piece S21E134.mkv", tvdbExpected))
 
+        assertTrue(
+            StreamDto(url = "https://example.org/one-piece-episode.m3u8")
+                .matchesExpectedEpisode(tvdbExpected),
+        )
+
         val stream = StreamDto(
             title = "Torrentio\n1080p\nSeason 20/One Piece - 1025 - title.mkv",
             behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 1025 - title.mkv"),
         )
         assertTrue(stream.matchesExpectedEpisode(expected))
-        assertFalse(
-            stream.copy(behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 134 - title.mkv"))
+        assertTrue(
+            stream.copy(behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece S21E134 - 1025 - title.mkv"))
                 .matchesExpectedEpisode(expected),
         )
 
@@ -311,6 +323,18 @@ class SearchUtilsTest {
             ),
         )
         assertTrue(singleFileTorrent.matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)))
+        assertTrue(
+            StreamDto(streamData = StreamDto.StreamDataDto(filename = "Overgeared.S01E01.mkv"))
+                .matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)),
+        )
+        assertFalse(
+            singleFileTorrent.copy(
+                streamData = StreamDto.StreamDataDto(
+                    torrent = StreamDto.StreamDataDto.TorrentDto(fileIdx = 2, title = "Overgeared.S01E01.mkv"),
+                    parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
+                ),
+            ).matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)),
+        )
     }
 
     @Test

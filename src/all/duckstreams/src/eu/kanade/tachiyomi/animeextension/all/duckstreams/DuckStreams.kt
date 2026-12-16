@@ -427,7 +427,7 @@ abstract class DuckStreams :
         val absoluteLabel = expected.absolute?.let { " abs=$it" }.orEmpty()
         return unique.mapIndexed { index, candidate ->
             val diagnostics = if (preferences.showStreamDiagnostics) {
-                " • $episodeLabel$absoluteLabel id=$requestId"
+                "\n📊 $episodeLabel$absoluteLabel  •  id=$requestId"
             } else {
                 ""
             }
@@ -565,7 +565,8 @@ abstract class DuckStreams :
             format = formatLabel,
             language = streamLanguageLabel,
             addon = addonName.takeIf { it.isNotBlank() },
-        ) + if (isTorrent && !episodeMatch && preferences.showUnverifiedTorrents) " • [Unverified]" else ""
+            isTorrent = isTorrent,
+        ) + if (isTorrent && !episodeMatch && preferences.showUnverifiedTorrents) "  •  ⚠️ Unverified" else ""
 
         val videoHeaders = try {
             behaviorHints?.proxyHeaders?.request?.toHeaders()

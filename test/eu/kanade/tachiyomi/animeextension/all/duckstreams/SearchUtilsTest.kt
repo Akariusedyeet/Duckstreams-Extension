@@ -602,6 +602,57 @@ class SearchUtilsTest {
     }
 
     @Test
+    fun `stream titles use nuvio style emoji layout`() {
+        val torrentTitle = formatStreamVideoTitle(
+            releaseGroup = "NC-Raws",
+            indexer = "NyaaSi",
+            resolution = "1080p FHD",
+            bitrate = "8.5 Mbps",
+            size = "1.4 GB",
+            format = "MKV",
+            language = "English",
+            addon = "AIOStreams",
+            isTorrent = true,
+        )
+
+        assertEquals(
+            "🎬 1080p FHD  •  📦 1.4 GB  •  🗣️ English  •  🧲 Torrent\n" +
+                "⚡ 8.5 Mbps  •  🎞️ MKV  •  🏷️ NC-Raws  •  📡 NyaaSi  •  🧩 AIOStreams",
+            torrentTitle,
+        )
+        val directTitle = formatStreamVideoTitle(
+            releaseGroup = null,
+            indexer = "NyaaSi",
+            resolution = "720p HD",
+            bitrate = null,
+            size = null,
+            format = "MP4",
+            language = "Japanese",
+            addon = "AIOStreams",
+        )
+        assertEquals(
+            "🎬 720p HD  •  🗣️ Japanese  •  🌐 HTTP\n" +
+                "🎞️ MP4  •  📡 NyaaSi  •  🧩 AIOStreams",
+            directTitle,
+        )
+        assertEquals(
+            "🎬 1080p FHD  •  🧲 Torrent\n📡 NyaaSi",
+            formatStreamVideoTitle(
+                releaseGroup = null,
+                indexer = "NyaaSi",
+                resolution = "1080p FHD",
+                bitrate = null,
+                size = null,
+                format = null,
+                language = null,
+                addon = "NyaaSi",
+                isTorrent = true,
+            ),
+        )
+        assertEquals("🎬 Video", formatStreamVideoTitle(null, null, null, null, null, null, null, null))
+    }
+
+    @Test
     fun `language detection recognizes aliases and does not mistake subtitles for audio`() {
         val languages = detectStreamLanguages(
             listOf("[JPN] Dub • English Subs • 1080p WEB-DL"),

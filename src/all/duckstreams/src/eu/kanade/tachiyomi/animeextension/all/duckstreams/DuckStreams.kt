@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.text.InputType
 import android.util.Log
 import androidx.preference.PreferenceScreen
+import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.AddonManager
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonResource
@@ -301,30 +302,8 @@ abstract class DuckStreams :
         }
 
         val meta = seriesMeta(media.metadataType, media.baseId)
-        val videos = mergeEpisodeVideos(meta?.videos.orEmpty())
-        val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true || videos.any { ANIME_EPISODE_ID.matches(it.id) }
-        val regular = videos.filter { (it.season ?: 0) != 0 }.ifEmpty { videos }
-
-        if (regular.isEmpty()) {
+        return buildEpisodeList(meta, media).ifEmpty {
             throw IllegalStateException("No episodes found for this series.")
-        }
-
-        return regular.mapIndexedNotNull { index, video ->
-            val number = episodeNumber(video, index, isAnime) ?: return@mapIndexedNotNull null
-            val season = video.season ?: 0
-            val episode = video.episode ?: 0
-            val videoId = video.id.takeIf(String::isNotBlank)
-                ?: if (isAnime) "${media.baseId}:$number" else "${media.baseId}:$season:$episode"
-            val rawTitle = (video.title ?: video.name)?.trim()?.takeIf(String::isNotEmpty)
-                ?: "Episode $number"
-            val title = rawTitle.replaceFirst(EPISODE_TITLE_PREFIX, "")
-            SEpisode.create().apply {
-                name = title
-                url = episodeMediaUrl(media, season, episode, videoId)
-                episode_number = number.toFloat()
-                summary = video.overview ?: video.description
-                preview_url = video.thumbnail
-            }
         }
     }
 
@@ -367,40 +346,52 @@ abstract class DuckStreams :
 
         val streams = fetchStreams(addon, media)
         val requestId = media.streamId
-        Log.d("DuckStreams", "request=$requestId raw=${streams.size}")
+        val expected = expectedEpisode(media)
         var httpCount = 0
-        var magnetCount = 0
-        var droppedCount = 0
+        var p2pKept = 0
+        var p2pDropped = 0
         val candidates = streams.mapNotNull { stream ->
-            val candidate = stream.toCandidate(addon.manifest.name)
+            val candidate = stream.toCandidate(addon.manifest.name, expected)
             if (candidate == null) {
-                droppedCount++
-            } else if (candidate.video.videoUrl.startsWith("http", ignoreCase = true)) {
+                null
+            } else if (!candidate.isTorrent) {
                 httpCount++
+                candidate
+            } else if (candidate.episodeMatch || preferences.showUnverifiedTorrents) {
+                p2pKept++
+                candidate
             } else {
-                magnetCount++
+                p2pDropped++
+                null
             }
-            candidate
         }
-        Log.d("DuckStreams", "request=$requestId http=$httpCount")
-        Log.d("DuckStreams", "request=$requestId magnet=$magnetCount")
-        Log.d("DuckStreams", "request=$requestId dropped-no-url-no-hash=$droppedCount")
 
         val deduped = dedupe(candidates)
-        Log.d("DuckStreams", "request=$requestId dedupe-removed=${candidates.size - deduped.size}")
         val unique = deduped
             .sortedWith(
-                compareBy<StreamCandidate> { it.isTorrent }
+                compareBy<StreamCandidate> {
+                    when {
+                        !it.isTorrent -> 0
+                        it.episodeMatch -> 1
+                        else -> 2
+                    }
+                }
                     .thenByDescending { it.video.preferred }
                     .thenByDescending { it.resolution }
                     .thenByDescending { it.bitrateMbps ?: 0.0 }
                     .thenByDescending { it.sizeBytes ?: 0L },
             )
             .take(MAX_STREAMS)
-        Log.d("DuckStreams", "request=$requestId final=${unique.size}")
+        if (preferences.showStreamDiagnostics) {
+            Log.d(
+                "DuckStreams",
+                "episode=${episode.episode_number} streamId=$requestId raw=${streams.size} http=$httpCount " +
+                    "p2p-kept=$p2pKept p2p-dropped-filename-mismatch=$p2pDropped final=${unique.size}",
+            )
+        }
 
         if (unique.isEmpty()) {
-            throw IllegalStateException("No playable streams. raw=${streams.size} http=$httpCount magnet=$magnetCount")
+            throw IllegalStateException("No playable streams. raw=${streams.size} http=$httpCount p2p-kept=$p2pKept p2p-dropped=$p2pDropped")
         }
 
         val subtitles = fetchSubtitles(addons, media, preferences.preferredLanguage)
@@ -408,8 +399,19 @@ abstract class DuckStreams :
             preferences.preferredLanguage,
             unique.map { it.video.preferred },
         )
+        val episodeLabel = episode.episode_number.takeIf { it % 1F == 0F }?.toInt()?.toString()
+            ?: episode.episode_number.toString()
         return unique.mapIndexed { index, candidate ->
-            candidate.video.copy(preferred = preferredFlags[index], subtitleTracks = subtitles)
+            val diagnostics = if (preferences.showStreamDiagnostics) {
+                " • v9 ep=$episodeLabel id=$requestId"
+            } else {
+                ""
+            }
+            candidate.video.copy(
+                videoTitle = candidate.video.videoTitle + diagnostics,
+                preferred = preferredFlags[index],
+                subtitleTracks = subtitles,
+            )
         }
     }
 
@@ -453,7 +455,10 @@ abstract class DuckStreams :
             .build()
 
         return try {
-            client.get(url, headers)
+            val streamHeaders = headers.newBuilder()
+                .set("User-Agent", "AIOStreams")
+                .build()
+            client.get(url, streamHeaders)
                 .parseAs<StreamResultDto>()
                 .streams
         } catch (e: CancellationException) {
@@ -463,8 +468,11 @@ abstract class DuckStreams :
         }
     }
 
-    private fun StreamDto.toCandidate(addonName: String): StreamCandidate? {
+    private fun StreamDto.toCandidate(addonName: String, expected: ExpectedEpisode): StreamCandidate? {
         val videoUrl = toPlayableStreamUrl() ?: return null
+        val isTorrent = !videoUrl.startsWith("http://", ignoreCase = true) &&
+            !videoUrl.startsWith("https://", ignoreCase = true)
+        val episodeMatch = matchesExpectedEpisode(expected)
 
         val languageTexts = listOfNotNull(name, title, behaviorHints?.filename, description)
         val streamText = languageTexts.joinToString(" ")
@@ -498,28 +506,24 @@ abstract class DuckStreams :
             val value = it.groupValues[1].toDoubleOrNull() ?: return@let null
             if (it.groupValues[2].startsWith("k", ignoreCase = true)) value / 1_000.0 else value
         }
-        val sourceLabel = name?.trim()?.takeIf {
-            it.isNotBlank() &&
-                !it.equals(addonName, ignoreCase = true) &&
-                detectResolutionLabel(it) == null &&
-                detectStreamLanguages(listOf(it)).isEmpty() &&
-                FORMAT_REGEX.find(it) == null
-        }
+        val releaseGroup = streamReleaseGroup(this)
+        val indexer = streamIndexer(this)
         val qualityLabel = resolutionLabel?.let(::toDisplayQuality)
         val bitrateLabel = bitrateMbps?.let { String.format(Locale.US, "%.1f Mbps", it) }
         val formatLabel = FORMAT_REGEX.find(streamText)?.groupValues?.get(1)?.uppercase(Locale.US)
             ?: videoUrl.toHttpUrlOrNull()?.encodedPath?.substringAfterLast('.', "")
                 ?.takeIf { it.matches(FORMAT_EXTENSION_REGEX) }
                 ?.uppercase(Locale.US)
-        val videoTitle = listOfNotNull(
-            sourceLabel,
-            qualityLabel,
-            bitrateLabel,
-            sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
-            formatLabel,
-            streamLanguageLabel,
-            addonName.takeIf { it.isNotBlank() },
-        ).joinToString(" • ").ifBlank { "Video" }
+        val videoTitle = formatStreamVideoTitle(
+            releaseGroup = releaseGroup,
+            indexer = indexer,
+            resolution = qualityLabel,
+            bitrate = bitrateLabel,
+            size = sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
+            format = formatLabel,
+            language = streamLanguageLabel,
+            addon = addonName.takeIf { it.isNotBlank() },
+        ) + if (isTorrent && !episodeMatch && preferences.showUnverifiedTorrents) " • [Unverified]" else ""
 
         val videoHeaders = try {
             behaviorHints?.proxyHeaders?.request?.toHeaders()
@@ -540,7 +544,9 @@ abstract class DuckStreams :
             resolution = resolution,
             bitrateMbps = bitrateMbps,
             sizeBytes = sizeBytes,
-            isTorrent = !videoUrl.startsWith("http", ignoreCase = true),
+            isTorrent = isTorrent,
+            episodeMatch = episodeMatch,
+            fileIdx = streamData?.torrent?.fileIdx ?: fileIdx,
             languageKey = detectedLanguages.joinToString(",") { it.code },
         )
     }
@@ -585,6 +591,7 @@ abstract class DuckStreams :
             listOf(
                 it.video.videoUrl.lowercase(Locale.US),
                 it.infoHash?.lowercase(Locale.US).orEmpty(),
+                it.fileIdx?.toString().orEmpty(),
                 it.resolution.toString(),
                 it.languageKey,
             )
@@ -668,6 +675,10 @@ abstract class DuckStreams :
 
     private var SharedPreferences.preferredLanguage by preferences.delegate(PREF_LANGUAGE_KEY, "en")
 
+    private var SharedPreferences.showStreamDiagnostics by preferences.delegate(PREF_DIAGNOSTICS_KEY, true)
+
+    private var SharedPreferences.showUnverifiedTorrents by preferences.delegate(PREF_UNVERIFIED_TORRENTS_KEY, false)
+
     private val manifestCache = mutableMapOf<String, ManifestDto>()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -717,6 +728,18 @@ abstract class DuckStreams :
             allowBlank = true,
         )
 
+        screen.addPreference(SwitchPreferenceCompat(screen.context).apply {
+            key = PREF_DIAGNOSTICS_KEY
+            title = "Show stream diagnostics"
+            setDefaultValue(true)
+        })
+
+        screen.addPreference(SwitchPreferenceCompat(screen.context).apply {
+            key = PREF_UNVERIFIED_TORRENTS_KEY
+            title = "Show unverified torrents"
+            setDefaultValue(false)
+        })
+
         screen.addEditTextPreference(
             key = PREF_META_KEY,
             default = DEFAULT_META_MANIFEST,
@@ -744,6 +767,8 @@ abstract class DuckStreams :
         val bitrateMbps: Double?,
         val sizeBytes: Long?,
         val isTorrent: Boolean,
+        val episodeMatch: Boolean,
+        val fileIdx: Int?,
         val languageKey: String,
     )
 
@@ -751,6 +776,8 @@ abstract class DuckStreams :
         private const val PREF_STREAMS_KEY = "pref_streams"
         private const val PREF_META_KEY = "pref_meta"
         private const val PREF_LANGUAGE_KEY = "pref_language"
+        private const val PREF_DIAGNOSTICS_KEY = "pref_stream_diagnostics"
+        private const val PREF_UNVERIFIED_TORRENTS_KEY = "pref_unverified_torrents"
         private const val DEFAULT_META_MANIFEST = "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/manifest.json"
         private const val LEGACY_CINEMETA_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
         private const val MAX_RESULTS = 40
@@ -762,7 +789,6 @@ abstract class DuckStreams :
             "No cached direct links found. In AIOStreams enable 'Cached only' and disable torrent results."
 
         private val ANIME_ID_PREFIX = Regex("^(?:kitsu|mal|anilist|anidb):", RegexOption.IGNORE_CASE)
-        private val EPISODE_TITLE_PREFIX = Regex("^(?:S\\d+[\\s:_.-]*E\\d+|Episode\\s+\\d+|Ep\\.?\\s*\\d+)\\s*[-–—:]\\s*")
         private val RESOLUTION_PRIORITY = listOf("4320p", "2160p", "1440p", "1080p", "720p", "480p")
 
         private val RESOLUTION_REGEX = Regex(

@@ -159,6 +159,7 @@ data class StreamDto(
     // Http stream
     val url: String? = null,
     val behaviorHints: BehaviorHintDto? = null,
+    val streamData: StreamDataDto? = null,
 ) {
     fun toVideo(serverUrl: String?, hosterData: String): Video? {
         val (type, id) = hosterData.split("-", limit = 2)
@@ -232,7 +233,7 @@ data class StreamDto(
         return buildString {
             append("magnet:?xt=urn:btih:")
             append(hash)
-            fileIdx?.takeIf { it >= 0 }?.let { append("&index=$it") }
+            (streamData?.torrent?.fileIdx ?: fileIdx)?.takeIf { it >= 0 }?.let { append("&index=$it") }
             (behaviorHints?.filename ?: name ?: title)?.takeIf { it.isNotBlank() }?.let {
                 append("&dn=")
                 append(URLEncoder.encode(it, "UTF-8"))
@@ -247,6 +248,27 @@ data class StreamDto(
                 }
             }
         }
+    }
+
+    @Serializable
+    data class StreamDataDto(
+        val indexer: String? = null,
+        val filename: String? = null,
+        val folderName: String? = null,
+        val parsedFile: ParsedFileDto? = null,
+        val torrent: TorrentDto? = null,
+    ) {
+        @Serializable
+        data class ParsedFileDto(
+            val releaseGroup: String? = null,
+            val episodes: JsonElement? = null,
+            val seasonPack: Boolean? = null,
+        )
+
+        @Serializable
+        data class TorrentDto(
+            val fileIdx: Int? = null,
+        )
     }
 
     @Serializable

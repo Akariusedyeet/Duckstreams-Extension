@@ -145,6 +145,8 @@ class SearchUtilsTest {
         assertEquals("series|anime.series|mal:12345|e:0:2", url)
         assertEquals("mal:12345:0:2", media.streamId)
         assertEquals(media, parseMediaUrl(url))
+        val videoUrl = episodeMediaUrl(media, 21, 134, "kitsu:12:1025")
+        assertEquals("kitsu:12:1025", parseMediaUrl(videoUrl)?.videoId)
     }
 
     @Test
@@ -163,6 +165,23 @@ class SearchUtilsTest {
     }
 
     @Test
+    fun `anime ids supply missing season and episode coordinates`() {
+        val episodes = buildEpisodeList(
+            MetaDto(
+                id = "kitsu:12",
+                type = "anime",
+                videos = listOf(VideoDto(id = "kitsu:12:1025", title = "Episode 1025 - One Piece")),
+            ),
+            MediaUrl("series", "anime", "kitsu:12"),
+        )
+
+        assertEquals(1, episodes.size)
+        assertEquals(1025F, episodes.single().episode_number)
+        assertTrue(episodes.single().url.contains("e:1:1025|v:kitsu:12:1025"))
+        assertEquals("One Piece", episodes.single().name)
+    }
+
+    @Test
     fun `anime episode numbering falls back to metadata episode`() {
         assertEquals(12, episodeNumber(VideoDto(id = "unknown", episode = 12), 0, isAnime = true))
         assertEquals(null, episodeNumber(VideoDto(id = "unknown"), 0, isAnime = true))
@@ -172,6 +191,102 @@ class SearchUtilsTest {
     fun `non anime episode numbering remains sequential`() {
         assertEquals(1, episodeNumber(VideoDto(id = "s1e4", episode = 4), 0, isAnime = false))
         assertEquals(2, episodeNumber(VideoDto(id = "s2e1", episode = 1), 1, isAnime = false))
+    }
+
+    @Test
+    fun `one piece absolute episode ids survive missing episodes and omit specials`() {
+        val videos = buildList {
+            for (special in 1..63) {
+                add(VideoDto(id = "tt0388629:0:$special", season = 0, episode = special, title = "Special $special"))
+            }
+            for (absolute in 1..1180) {
+                if (absolute == 628) continue
+                val season = if (absolute == 1025) 21 else 1
+                val episode = if (absolute == 1025) 134 else absolute
+                add(VideoDto(
+                    id = "kitsu:12:$absolute",
+                    season = season,
+                    episode = episode,
+                    title = "Episode $absolute - One Piece",
+                ))
+            }
+        }
+        val media = MediaUrl("series", "anime", "kitsu:12")
+
+        val episodes = buildEpisodeList(MetaDto(id = "kitsu:12", type = "series", videos = videos), media)
+        val target = episodes.single { it.url.contains("v:kitsu:12:1025") }
+
+        assertEquals(1025F, target.episode_number)
+        assertTrue(target.url.contains("v:kitsu:12:1025"))
+        assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
+        assertFalse(episodes.any { it.name.startsWith("Special") })
+    }
+
+    @Test
+    fun `tt mirror anime genre uses absolute id instead of season episode`() {
+        val videos = (1..1180).filterNot { it == 628 }.map { absolute ->
+            val season = if (absolute == 1025) 21 else 1
+            val episode = if (absolute == 1025) 134 else absolute
+            VideoDto(
+                id = "kitsu:12:$absolute",
+                season = season,
+                episode = episode,
+                title = "Episode $absolute - One Piece",
+            )
+        } + (1..63).map { special ->
+            VideoDto(id = "tt0388629:0:$special", season = 0, episode = special)
+        }
+        val episodes = buildEpisodeList(
+            MetaDto(id = "tt0388629", type = "series", genres = listOf("Anime"), videos = videos),
+            MediaUrl("series", "series", "tt0388629"),
+        )
+        val target = episodes.single { it.url.contains("v:kitsu:12:1025") }
+
+        assertEquals(1025F, target.episode_number)
+        assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
+    }
+
+    @Test
+    fun `torrent matching uses absolute episode before season and episode`() {
+        val expected = expectedEpisode(
+            MediaUrl("series", "series", "kitsu:12", season = 21, episode = 134, videoId = "kitsu:12:1025"),
+        )
+        assertTrue(filenameMatchesEpisode("One Piece - 1025 - title.mkv", expected))
+        assertFalse(filenameMatchesEpisode("One Piece - 134 - title.mkv", expected))
+        assertFalse(filenameMatchesEpisode("One Piece - 10250 - title.mkv", expected))
+        assertTrue(filenameMatchesEpisode("Season 21/One Piece S21E134.mkv", expected))
+
+        val stream = StreamDto(
+            title = "Torrentio\n1080p\nSeason 20/One Piece - 1025 - title.mkv",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 1025 - title.mkv"),
+        )
+        assertTrue(stream.matchesExpectedEpisode(expected))
+        assertFalse(
+            stream.copy(behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 134 - title.mkv"))
+                .matchesExpectedEpisode(expected),
+        )
+    }
+
+    @Test
+    fun `stream labels show release group and indexer without quality tags as groups`() {
+        val ncRaws = StreamDto(
+            title = "Torrentio\n1080p\nShow - 12.mkv\n⚙️ NyaaSi",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "[NC-Raws][1080p][HEVC] Show - 12.mkv"),
+        )
+        assertEquals("NC-Raws", streamReleaseGroup(ncRaws))
+        assertEquals("NyaaSi", streamIndexer(ncRaws))
+
+        val animeTime = StreamDto(
+            description = "🔍 1337x",
+            streamData = StreamDto.StreamDataDto(
+                indexer = "fallback indexer",
+                parsedFile = StreamDto.StreamDataDto.ParsedFileDto(releaseGroup = "FallbackGroup"),
+            ),
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "[Anime Time][1080p][Batch] One Piece.mkv"),
+        )
+        assertEquals("Anime Time", streamReleaseGroup(animeTime))
+        assertEquals("1337x", streamIndexer(animeTime))
+        assertEquals(null, streamReleaseGroup(StreamDto(behaviorHints = StreamDto.BehaviorHintDto(filename = "[1080p][HEVC] x.mkv"))))
     }
 
     @Test
@@ -186,9 +301,10 @@ class SearchUtilsTest {
     fun `magnet streams become playable URLs with encoded torrent metadata`() {
         val stream = StreamDto(
             infoHash = "0123456789abcdef0123456789abcdef01234567",
-            fileIdx = 2,
+            fileIdx = null,
             name = "1080p English",
             behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece 1080p.mkv"),
+            streamData = StreamDto.StreamDataDto(torrent = StreamDto.StreamDataDto.TorrentDto(fileIdx = 2)),
             sources = listOf("tracker:udp://tracker.example:80/announce", "dht:unsupported"),
         )
 

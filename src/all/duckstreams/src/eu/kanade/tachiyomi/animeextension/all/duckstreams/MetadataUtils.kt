@@ -82,14 +82,22 @@ internal fun parseMediaUrl(raw: String): MediaUrl? {
     val baseId = parts[2].takeIf(String::isNotBlank) ?: return null
     if (parts.size == 3) return MediaUrl(type, metadataType, baseId)
 
-    val videoId = if (parts.size == 5) VIDEO_ID_PART.matchEntire(parts[4])?.groupValues?.get(1) ?: return null else null
-    val seasonMatch = SEASON_PART.matchEntire(parts[3])
+    val episodePartIndex = parts.indexOfFirst { EPISODE_PART.matches(it) }
+    val seasonPartIndex = parts.indexOfFirst { SEASON_PART.matches(it) }
+    val coordinateIndex = when {
+        episodePartIndex >= 0 -> episodePartIndex
+        seasonPartIndex >= 0 -> seasonPartIndex
+        else -> return null
+    }
+    val videoId = parts.drop(coordinateIndex + 1).firstNotNullOfOrNull { VIDEO_ID_PART.matchEntire(it)?.groupValues?.get(1) }
+    val coordinatePart = parts[coordinateIndex]
+    val seasonMatch = SEASON_PART.matchEntire(coordinatePart)
     if (seasonMatch != null) {
         val season = seasonMatch.groupValues[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
         return MediaUrl(type, metadataType, baseId, season = season, videoId = videoId)
     }
 
-    val episodeMatch = EPISODE_PART.matchEntire(parts[3]) ?: return null
+    val episodeMatch = EPISODE_PART.matchEntire(coordinatePart) ?: return null
     val season = episodeMatch.groupValues[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
     val episode = episodeMatch.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
     return MediaUrl(type, metadataType, baseId, season, episode, videoId)

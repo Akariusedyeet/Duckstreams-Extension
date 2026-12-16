@@ -78,7 +78,7 @@ Metadata availability and completeness depend on the configured provider. A prov
 
 - The first valid configured stream add-on supplies video streams. Other configured add-ons are considered for subtitles, not stream merging.
 - Only direct `http://` and `https://` stream URLs are accepted. Magnet links, info hashes, and TorrServer streams are not supported.
-- Subtitle tracks come from add-ons advertising the Stremio `subtitles` resource, plus the built-in OpenSubtitles v3 fallback for titles with a resolvable IMDb id.
+- Subtitle tracks come from add-ons advertising the Stremio `subtitles` resource, plus the built-in OpenSubtitles v3 fallback for titles with a resolvable IMDb id. Long-running anime also try absolute season-1 episode numbering when provider IDs differ from TVDB seasons.
 - Stream quality/source filters are controlled by the AnymeX player UI. DuckStreams supplies stream information for the host to display.
 - A stream add-on must advertise and return compatible resources for the requested movie or series.
 - Ratings appear in extension metadata/description where the host exposes it; the host’s separate title-rating badge is not controlled by this extension.

@@ -18,20 +18,52 @@ class SubtitleUtilsTest {
         val media = MediaUrl(
             type = "series",
             metadataType = "anime",
-            baseId = "kitsu:42765",
+            baseId = "kitsu:48363",
             season = 3,
             episode = 12,
-            videoId = "kitsu:42765:3:12",
+            videoId = "kitsu:48363:12",
         )
 
         assertEquals(
-            listOf("kitsu:42765:3:12", "tt12343534:3:12"),
+            listOf("kitsu:48363:12", "tt12343534:3:12"),
             subtitleRequestIds(media, "tt12343534"),
         )
         assertEquals(
             listOf("tt12343534:3:12"),
             subtitleRequestIds(MediaUrl("series", "series", "tt12343534", 3, 12), "TT12343534"),
         )
+    }
+
+    @Test
+    fun `subtitle request ids add absolute season one fallback for long running anime`() {
+        val onePiece = MediaUrl(
+            type = "series",
+            metadataType = "anime",
+            baseId = "kitsu:12",
+            season = 21,
+            episode = 126,
+            videoId = "kitsu:12:1017",
+        )
+        val naruto = MediaUrl(
+            type = "series",
+            metadataType = "anime",
+            baseId = "mal:20",
+            season = 5,
+            episode = 41,
+            videoId = "kitsu:11:220",
+        )
+
+        assertEquals(
+            listOf("kitsu:12:1017", "tt0388629:21:126", "tt0388629:1:1017"),
+            subtitleRequestIds(onePiece, "tt0388629"),
+        )
+        assertEquals(
+            listOf("kitsu:11:220", "tt0409591:5:41", "tt0409591:1:220"),
+            subtitleRequestIds(naruto, "tt0409591"),
+        )
+        assertEquals(1017, absoluteAnimeEpisode(onePiece))
+        assertEquals("tt0388629:1:1017", subtitleRequestIds(onePiece, "tt0388629").last())
+        assertEquals(null, absoluteAnimeEpisode(onePiece.copy(videoId = "kitsu:45857:1", episode = 1)))
     }
 
     @Test

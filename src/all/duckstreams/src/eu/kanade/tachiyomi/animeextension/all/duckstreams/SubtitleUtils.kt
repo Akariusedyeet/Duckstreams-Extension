@@ -33,13 +33,25 @@ internal fun subtitleRequestIds(media: MediaUrl, imdbId: String?): List<String> 
 
     val imdb = normalizeImdbId(imdbId) ?: normalizeImdbId(media.baseId) ?: normalizeImdbId(media.videoId)
     if (imdb != null) {
-        when {
-            media.type == "movie" -> ids.add(imdb)
-            media.type == "series" && media.season != null && media.episode != null ->
-                ids.add("$imdb:${media.season}:${media.episode}")
+        when (media.type) {
+            "movie" -> ids.add(imdb)
+            "series" -> {
+                if (media.season != null && media.episode != null) {
+                    ids.add("$imdb:${media.season}:${media.episode}")
+                }
+                // OpenSubtitles indexes long-running anime (One Piece, Naruto, ...) by absolute
+                // episode number under season 1, even when the metadata uses TVDB seasons.
+                absoluteAnimeEpisode(media)?.let { ids.add("$imdb:1:$it") }
+            }
         }
     }
     return ids.toList()
+}
+
+internal fun absoluteAnimeEpisode(media: MediaUrl): Int? {
+    val match = media.videoId?.let(ANIME_EPISODE_ID::matchEntire) ?: return null
+    val episode = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    return episode.takeIf { media.episode == null || it != media.episode }
 }
 
 internal fun resolveSubtitleUrl(baseUrl: HttpUrl, rawUrl: String?): HttpUrl? {

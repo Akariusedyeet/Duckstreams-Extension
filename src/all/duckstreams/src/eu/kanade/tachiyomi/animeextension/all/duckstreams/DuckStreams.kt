@@ -573,7 +573,7 @@ abstract class DuckStreams :
             isTorrent = isTorrent,
             style = preferences.titleStyle,
         ) + if (isTorrent && !episodeMatch && preferences.showUnverifiedTorrents) {
-            if (preferences.titleStyle == StreamTitleStyle.EMOJI) "  •  ⚠️ Unverified" else "  ·  Unverified"
+            if (preferences.titleStyle == StreamTitleStyle.EMOJI) "  •  ⚠️ Unverified" else "  ·  △ Unverified"
         } else {
             ""
         }

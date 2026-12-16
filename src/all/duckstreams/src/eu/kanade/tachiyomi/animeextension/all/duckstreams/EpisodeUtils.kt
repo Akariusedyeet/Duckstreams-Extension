@@ -273,14 +273,21 @@ internal fun formatStreamVideoTitle(
     // Two scannable lines: what it is first, then technical details and origin.
     return when (style) {
         StreamTitleStyle.MINIMAL -> {
-            // Quiet, monochrome, iOS-like: no emoji, hairline separators, plain words.
+            // Quiet, monochrome, iOS-like: text glyphs instead of colour emoji, light separators.
+            fun part(symbol: String, value: String?): String? = raw(value)?.let { "$symbol $it" }
             val primary = listOfNotNull(
-                raw(resolution),
-                raw(size),
-                raw(language),
-                if (hasDetails) raw(sourceType) else null,
+                part("◈", resolution),
+                part("▤", size),
+                part("◎", language),
+                if (hasDetails) part(if (isTorrent) "⇅" else "↗", sourceType) else null,
             )
-            val secondary = listOfNotNull(raw(bitrate), raw(format), raw(releaseGroup), raw(indexer), raw(addon))
+            val secondary = listOfNotNull(
+                part("»", bitrate),
+                part("▭", format),
+                part("▪", releaseGroup),
+                part("◉", indexer),
+                part("◇", addon),
+            )
             listOf(primary, secondary)
                 .map { it.joinToString("  ·  ") }
                 .filter(String::isNotEmpty)

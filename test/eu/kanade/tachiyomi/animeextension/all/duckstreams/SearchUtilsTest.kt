@@ -615,8 +615,8 @@ class SearchUtilsTest {
             isTorrent = true,
         )
         assertEquals(
-            "1080p FHD  ·  1.4 GB  ·  English  ·  Torrent\n" +
-                "8.5 Mbps  ·  MKV  ·  NC-Raws  ·  NyaaSi  ·  AIOStreams",
+            "◈ 1080p FHD  ·  ▤ 1.4 GB  ·  ◎ English  ·  ⇅ Torrent\n" +
+                "» 8.5 Mbps  ·  ▭ MKV  ·  ▪ NC-Raws  ·  ◉ NyaaSi  ·  ◇ AIOStreams",
             torrentTitle,
         )
         val directTitle = formatStreamVideoTitle(
@@ -630,11 +630,11 @@ class SearchUtilsTest {
             addon = "AIOStreams",
         )
         assertEquals(
-            "720p HD  ·  Japanese  ·  HTTP\nMP4  ·  NyaaSi  ·  AIOStreams",
+            "◈ 720p HD  ·  ◎ Japanese  ·  ↗ HTTP\n▭ MP4  ·  ◉ NyaaSi  ·  ◇ AIOStreams",
             directTitle,
         )
         assertEquals(
-            "1080p FHD  ·  Torrent\nNyaaSi",
+            "◈ 1080p FHD  ·  ⇅ Torrent\n◉ NyaaSi",
             formatStreamVideoTitle(null, "NyaaSi", "1080p FHD", null, null, null, null, "NyaaSi", isTorrent = true),
         )
         assertEquals("Video", formatStreamVideoTitle(null, null, null, null, null, null, null, null))

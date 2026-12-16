@@ -180,6 +180,26 @@ class SearchUtilsTest {
     }
 
     @Test
+    fun `kitsu episode request preserves series type video id and season coordinates`() {
+        val media = MediaUrl(
+            type = "series",
+            metadataType = "anime",
+            baseId = "kitsu:12",
+            season = 21,
+            episode = 134,
+            videoId = "kitsu:12:1025",
+        )
+
+        assertEquals("series", media.type)
+        assertEquals("kitsu:12:1025", media.streamId)
+        assertEquals(ExpectedEpisode(1025, 21, 134), expectedEpisode(media))
+        assertEquals(
+            "series|anime|kitsu:12|e:21:134|v:kitsu:12:1025",
+            episodeMediaUrl(media.copy(season = null, episode = null), 21, 134, "kitsu:12:1025"),
+        )
+    }
+
+    @Test
     fun `anime ids supply missing season and episode coordinates`() {
         val episodes = buildEpisodeList(
             MetaDto(
@@ -335,6 +355,32 @@ class SearchUtilsTest {
                 ),
             ).matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)),
         )
+    }
+
+    @Test
+    fun `optional stream data fallback preserves HTTP streams and rejects packs`() {
+        val expected = ExpectedEpisode(1025, 21, 134)
+        val http = StreamDto(
+            url = "https://example.org/one-piece.m3u8",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece S21E134.mkv"),
+        )
+        assertEquals("https://example.org/one-piece.m3u8", http.toPlayableStreamUrl())
+        assertTrue(http.matchesExpectedEpisode(expected))
+
+        val torrent = StreamDto(
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            fileIdx = 4,
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 1025.mkv"),
+        )
+        assertTrue(torrent.toPlayableStreamUrl().orEmpty().contains("&index=4"))
+        assertTrue(torrent.matchesExpectedEpisode(expected))
+
+        val pack = torrent.copy(
+            streamData = StreamDto.StreamDataDto(
+                parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
+            ),
+        )
+        assertFalse(pack.matchesExpectedEpisode(expected))
     }
 
     @Test

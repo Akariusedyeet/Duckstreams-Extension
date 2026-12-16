@@ -162,7 +162,15 @@ class SearchUtilsTest {
             MediaUrl("series", "series", "tt12343534"),
         )
 
-        assertEquals(listOf(1F, 2F, 3F), episodes.map { it.episode_number })
+        assertEquals(
+            listOf(
+                "Season 1 - Episode 1 - Ryomen Sukuna",
+                "Season 1 - Episode 2 - For Myself",
+                "Season 2 - Episode 1 - Hidden Inventory",
+            ),
+            episodes.map { it.name },
+        )
+        assertEquals(listOf(1F, 2F, 1F), episodes.map { it.episode_number })
         assertFalse(episodes.any { it.name.startsWith("Season 4") })
     }
 
@@ -417,7 +425,7 @@ class SearchUtilsTest {
     }
 
     @Test
-    fun `tt mirror anime genre uses season episode ids with cumulative episode numbers`() {
+    fun `tt mirror anime genre keeps local episode numbers per season`() {
         val videos = listOf(
             VideoDto(id = "tt0388629:1:1", season = 1, episode = 1, title = "Episode 1 - One Piece"),
             VideoDto(id = "tt0388629:1:2", season = 1, episode = 2, title = "Episode 2 - One Piece"),
@@ -433,15 +441,15 @@ class SearchUtilsTest {
         )
         val target = episodes.single { it.url.contains("v:tt0388629:2:2") }
 
-        assertEquals(5F, target.episode_number)
+        assertEquals(listOf(1F, 2F, 3F, 1F, 2F), episodes.map { it.episode_number })
         assertTrue(target.url.contains("e:2:2|v:tt0388629:2:2"))
-        assertEquals("Season 2 - Episode 5 - One Piece", target.name)
+        assertEquals("Season 2 - Episode 2 - One Piece", target.name)
         assertEquals(ExpectedEpisode(null, 2, 2), expectedEpisode(parseMediaUrl(target.url)!!))
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
     }
 
     @Test
-    fun `per season kitsu ids accumulate to absolute episode numbers`() {
+    fun `per season kitsu ids keep local episode numbers`() {
         val videos = (1..13).map { episode ->
             VideoDto(
                 id = "kitsu:11469:$episode",
@@ -464,9 +472,9 @@ class SearchUtilsTest {
         )
         val target = episodes.single { it.url.contains("v:kitsu:12268:1") }
 
-        assertEquals((1..15).map { it.toFloat() }, episodes.map { it.episode_number })
+        assertEquals((1..13).map { it.toFloat() } + listOf(1F, 2F), episodes.map { it.episode_number })
         assertTrue(target.url.contains("e:2:1|v:kitsu:12268:1"))
-        assertEquals("Season 2 - Episode 14 - That's the Idea, Ochaco", target.name)
+        assertEquals("Season 2 - Episode 1 - That's the Idea, Ochaco", target.name)
         assertEquals(ExpectedEpisode(null, 2, 1), expectedEpisode(parseMediaUrl(target.url)!!))
         val firstSeason = episodes.first()
         assertTrue(firstSeason.url.contains("e:1:1|v:kitsu:11469:1"))

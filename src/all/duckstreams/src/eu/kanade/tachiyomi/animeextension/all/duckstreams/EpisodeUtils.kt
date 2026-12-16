@@ -44,28 +44,13 @@ internal fun episodeNumbers(videos: List<VideoDto>, isAnime: Boolean, baseId: St
         }
     }
 
-    // AniZip and other metadata providers key episodes by absolute (cumulative) number, while
-    // per-season Kitsu/TVDB ids restart at 1. Offset each season by the episode span before it.
-    val seasonMaxEpisode = HashMap<Int, Int>()
-    for (video in videos) {
-        val season = video.season ?: 1
-        val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
-            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-        val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: continue
-        seasonMaxEpisode[season] = maxOf(seasonMaxEpisode[season] ?: 0, localEpisode)
-    }
-    val seasonOffsets = HashMap<Int, Int>()
-    var priorEpisodes = 0
-    for (season in seasonMaxEpisode.keys.sorted()) {
-        seasonOffsets[season] = priorEpisodes
-        priorEpisodes += seasonMaxEpisode.getValue(season)
-    }
+    // Per-season metadata (TVDB, or separate Kitsu entries per season) restarts at episode 1.
+    // Keep that local number: AnymeX parses "Season N - Episode M" from the episode title, so a
+    // synthetic cumulative offset would display Season 2 as Episode 25+ inside the Season 2 filter.
     return videos.map { video ->
-        val season = video.season ?: 1
         val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
             ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-        val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: return@map null
-        seasonOffsets.getValue(season) + localEpisode
+        video.episode?.takeIf { it > 0 } ?: idEpisode
     }
 }
 
@@ -107,9 +92,9 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
         val episodeName = if (!isAnime) {
             title
         } else {
-            // AnymeX derives the season filter from "Season N" and matches metadata by the absolute
-            // episode number parsed from the title. Using SxxEyy with a local number would collide
-            // with season 1 metadata for long-running anime (e.g. One Piece S20E01 -> absolute 878).
+            // AnymeX derives the season filter and displayed episode number from this title, so the
+            // episode number must be the metadata's own numbering: local per season for per-season
+            // ids, and absolute for same-id long-running series (e.g. One Piece kitsu:12:1025).
             "Season $season - Episode $number - $title"
         }
 

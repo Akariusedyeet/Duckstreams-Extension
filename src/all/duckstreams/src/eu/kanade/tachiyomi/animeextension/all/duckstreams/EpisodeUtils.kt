@@ -80,11 +80,7 @@ internal data class ExpectedEpisode(
 internal fun expectedEpisode(media: MediaUrl): ExpectedEpisode {
     val match = media.videoId?.let(ANIME_EPISODE_ID::matchEntire)
     val absolute = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-    return if (absolute != null) {
-        ExpectedEpisode(absolute, null, absolute)
-    } else {
-        ExpectedEpisode(null, media.season, media.episode)
-    }
+    return ExpectedEpisode(absolute, media.season, media.episode ?: absolute)
 }
 
 private val BATCH_MARKER = Regex("(?i)\\b(?:batch|complete|season\\s*pack|full\\s*season)\\b")
@@ -104,12 +100,15 @@ internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): B
     if (name.looksLikePackLabel()) return false
     val sxe = SXXEYY.findAll(name).toList()
     if (sxe.isNotEmpty()) {
-        return sxe.any { m ->
-            val s = m.groupValues[1].toIntOrNull()
-            val e = m.groupValues[2].toIntOrNull()
-            e == episode && (season == null || s == season)
+        return sxe.any { match ->
+            match.groupValues[1].toIntOrNull() == season && match.groupValues[2].toIntOrNull() == episode
         }
     }
+    if (season != null && season > 1) return false
+    return hasNumberedEpisode(name, episode)
+}
+
+private fun hasNumberedEpisode(name: String, episode: Int): Boolean {
     val ep = Regex("(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*$episode(?![0-9])")
     if (ep.containsMatchIn(name)) return true
     val dash = Regex("(?<![\\w.])\\s*-\\s*0*$episode(?![\\w])")
@@ -120,6 +119,7 @@ internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): B
 private fun StreamDto.looksLikePack(): Boolean {
     val data = streamData
     if (data?.parsedFile?.seasonPack == true) return true
+    if (data?.filename?.looksLikePackLabel() == true) return true
     if (data?.folderName?.looksLikePackLabel() == true) return true
     if (data?.torrent?.title?.looksLikePackLabel() == true) return true
     return behaviorHints?.filename?.looksLikePackLabel() == true
@@ -130,17 +130,26 @@ internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolea
     if (isTorrent && looksLikePack()) return false
     val names = listOfNotNull(
         behaviorHints?.filename,
+        streamData?.filename,
         streamData?.torrent?.title,
         streamData?.folderName,
     ).filter { it.isNotBlank() }
     if (names.isEmpty()) return !isTorrent
-    return names.any { filenameMatchesEpisode(it, expected.season, expected.episode ?: return false) }
+    return names.any { filenameMatchesEpisode(it, expected) }
 }
 
 internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Boolean {
-    val episode = expected.absolute ?: expected.episode ?: return false
-    val season = if (expected.absolute != null) null else expected.season
-    return filenameMatchesEpisode(name, season, episode)
+    if (name.looksLikePackLabel()) return false
+    val seasonEpisodes = SXXEYY.findAll(name).toList()
+    if (seasonEpisodes.isNotEmpty()) {
+        return seasonEpisodes.any { match ->
+            match.groupValues[1].toIntOrNull() == expected.season &&
+                match.groupValues[2].toIntOrNull() == expected.episode
+        }
+    }
+    if (expected.absolute?.let { hasNumberedEpisode(name, it) } == true) return true
+    if (expected.season != null && expected.season > 1) return false
+    return expected.episode?.let { hasNumberedEpisode(name, it) } == true
 }
 
 internal fun streamReleaseGroup(stream: StreamDto): String? {

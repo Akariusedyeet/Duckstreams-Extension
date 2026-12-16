@@ -728,17 +728,21 @@ abstract class DuckStreams :
             allowBlank = true,
         )
 
-        screen.addPreference(SwitchPreferenceCompat(screen.context).apply {
-            key = PREF_DIAGNOSTICS_KEY
-            title = "Show stream diagnostics"
-            setDefaultValue(true)
-        })
+        screen.addPreference(
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_DIAGNOSTICS_KEY
+                title = "Show stream diagnostics"
+                setDefaultValue(true)
+            },
+        )
 
-        screen.addPreference(SwitchPreferenceCompat(screen.context).apply {
-            key = PREF_UNVERIFIED_TORRENTS_KEY
-            title = "Show unverified torrents"
-            setDefaultValue(false)
-        })
+        screen.addPreference(
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_UNVERIFIED_TORRENTS_KEY
+                title = "Show unverified torrents"
+                setDefaultValue(false)
+            },
+        )
 
         screen.addEditTextPreference(
             key = PREF_META_KEY,

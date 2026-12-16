@@ -268,6 +268,7 @@ data class StreamDto(
         @Serializable
         data class TorrentDto(
             val fileIdx: Int? = null,
+            val title: String? = null,
         )
     }
 

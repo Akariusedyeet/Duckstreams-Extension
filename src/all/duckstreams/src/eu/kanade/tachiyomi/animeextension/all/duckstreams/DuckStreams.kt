@@ -301,13 +301,31 @@ abstract class DuckStreams :
             )
         }
 
-        val meta = seriesMeta(media.metadataType, media.baseId)
-        return buildEpisodeList(meta, media).ifEmpty {
+        var meta = seriesMeta(media.metadataType, media.baseId)
+        var episodeMedia = media
+        if (meta.needsAnimeNumbering(media)) {
+            val animeEntry = findAnimeEntry(anime.title)
+            val animeMeta = animeEntry?.let { seriesMeta(it.metadataType, it.baseId) }
+            if (animeEntry != null && animeMeta?.hasAbsoluteAnimeIds() == true) {
+                meta = animeMeta
+                episodeMedia = animeEntry
+            }
+        }
+        return buildEpisodeList(meta, episodeMedia).ifEmpty {
             throw IllegalStateException("No episodes found for this series.")
         }
     }
 
     private suspend fun seriesMeta(type: String, baseId: String): MetaDto? = getMeta(metadataManifestUrl(), type, baseId)
+
+    private suspend fun findAnimeEntry(title: String): MediaUrl? {
+        if (title.isBlank()) return null
+        val normalized = title.normalizedTitle()
+        return getSearchEntries(title).asSequence()
+            .filter { it.title.normalizedTitle() == normalized }
+            .mapNotNull { parseMediaUrl(it.url) }
+            .firstOrNull { ANIME_ID_PREFIX.containsMatchIn(it.baseId) }
+    }
 
     // ============================== Streams ==============================
 
@@ -351,7 +369,7 @@ abstract class DuckStreams :
         var p2pKept = 0
         var p2pDropped = 0
         val candidates = streams.mapNotNull { stream ->
-            val candidate = stream.toCandidate(addon.manifest.name, expected)
+            val candidate = stream.toCandidate(addon.manifest.name, expected, media.type == "movie")
             if (candidate == null) {
                 null
             } else if (!candidate.isTorrent) {
@@ -403,7 +421,7 @@ abstract class DuckStreams :
             ?: episode.episode_number.toString()
         return unique.mapIndexed { index, candidate ->
             val diagnostics = if (preferences.showStreamDiagnostics) {
-                " • v9 ep=$episodeLabel id=$requestId"
+                " • v10 ep=$episodeLabel id=$requestId"
             } else {
                 ""
             }
@@ -468,11 +486,15 @@ abstract class DuckStreams :
         }
     }
 
-    private fun StreamDto.toCandidate(addonName: String, expected: ExpectedEpisode): StreamCandidate? {
+    private fun StreamDto.toCandidate(
+        addonName: String,
+        expected: ExpectedEpisode,
+        isMovie: Boolean,
+    ): StreamCandidate? {
         val videoUrl = toPlayableStreamUrl() ?: return null
         val isTorrent = !videoUrl.startsWith("http://", ignoreCase = true) &&
             !videoUrl.startsWith("https://", ignoreCase = true)
-        val episodeMatch = matchesExpectedEpisode(expected)
+        val episodeMatch = isMovie || matchesExpectedEpisode(expected)
 
         val languageTexts = listOfNotNull(name, title, behaviorHints?.filename, description)
         val streamText = languageTexts.joinToString(" ")
@@ -792,7 +814,6 @@ abstract class DuckStreams :
         private const val NO_DIRECT_LINKS_ERROR =
             "No cached direct links found. In AIOStreams enable 'Cached only' and disable torrent results."
 
-        private val ANIME_ID_PREFIX = Regex("^(?:kitsu|mal|anilist|anidb):", RegexOption.IGNORE_CASE)
         private val RESOLUTION_PRIORITY = listOf("4320p", "2160p", "1440p", "1080p", "720p", "480p")
 
         private val RESOLUTION_REGEX = Regex(

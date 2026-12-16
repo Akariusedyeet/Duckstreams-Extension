@@ -1,14 +1,26 @@
 package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import java.text.ParsePosition
-import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
-
-internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> = mergeEpisodeVideos(System.currentTimeMillis(), *groups)
 
 internal val ANIME_EPISODE_ID = Regex("^(?:kitsu|mal|anilist|anidb):\\d+:(\\d+)$")
+internal val ANIME_ID_PREFIX = Regex("^(?:kitsu|mal|anilist|anidb):", RegexOption.IGNORE_CASE)
+
+internal fun MetaDto?.isAnime(): Boolean =
+    this?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
+        this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
+
+internal fun MetaDto?.hasAbsoluteAnimeIds(): Boolean =
+    this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
+
+internal fun MetaDto?.needsAnimeNumbering(media: MediaUrl): Boolean {
+    if (this == null) return false
+    if (ANIME_ID_PREFIX.containsMatchIn(media.baseId)) return false
+    if (!isAnime() || hasAbsoluteAnimeIds()) return false
+    val regular = videos.orEmpty().filter { (it.season ?: 0) > 0 }
+    val seasons = regular.mapNotNull { it.season }.distinct()
+    return regular.size > 26 || seasons.size > 1
+}
 
 internal fun episodeNumber(video: VideoDto, index: Int, isAnime: Boolean): Int? {
     if (isAnime) {
@@ -25,10 +37,11 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
         rawVideos.any { ANIME_EPISODE_ID.matches(it.id) }
     val videos = if (isAnime) {
         rawVideos.mapNotNull { video ->
-            val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)?.groupValues?.get(1)?.toIntOrNull()
+            val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
+                ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
             val season = video.season ?: 1
-            val episode = video.episode ?: idEpisode ?: return@mapNotNull null
-            if (season < 0 || episode <= 0) return@mapNotNull null
+            val episode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: return@mapNotNull null
+            if (season < 0) return@mapNotNull null
             video.copy(season = season, episode = episode)
         }
     } else {
@@ -69,42 +82,79 @@ internal data class ExpectedEpisode(
 internal fun expectedEpisode(media: MediaUrl): ExpectedEpisode {
     val match = media.videoId?.let(ANIME_EPISODE_ID::matchEntire)
     val absolute = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-    return ExpectedEpisode(absolute, media.season, media.episode)
-}
-
-internal fun filenameMatchesEpisode(filename: String, expected: ExpectedEpisode): Boolean {
-    val absolute = expected.absolute?.takeIf { it > 0 }?.let {
-        Regex("(?i)(?<![0-9])0*$it(?![0-9pPiI])").containsMatchIn(filename)
-    } == true
-    val seasonEpisode = if (expected.season != null && expected.episode != null) {
-        val season = expected.season
-        val episode = expected.episode
-        Regex("(?i)\\bS0*$season[\\s._-]*E0*$episode\\b").containsMatchIn(filename) ||
-            Regex("(?i)\\b0*$season[\\s._-]*x[\\s._-]*0*$episode\\b").containsMatchIn(filename)
+    return if (absolute != null) {
+        ExpectedEpisode(absolute, null, absolute)
     } else {
-        false
+        ExpectedEpisode(null, media.season, media.episode)
     }
-    return if (expected.absolute != null) absolute else seasonEpisode
 }
 
-internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolean = sequenceOf(
-    behaviorHints?.filename,
-    streamData?.filename,
-    title?.lineSequence()?.drop(1)?.firstOrNull(),
-).firstOrNull { it?.isNotBlank() == true }
-    ?.let { filenameMatchesEpisode(it, expected) }
-    ?: false
+private val BATCH_MARKER = Regex("(?i)\\b(?:batch|complete|season\\s*pack|full\\s*season)\\b")
+private val SEASON_ONLY = Regex("(?i)\\bS\\d{1,2}\\b(?![\\s._-]*E)")
+private val RANGE_MARKER = Regex(
+    "(?i)E\\d{1,4}\\s*[-~]\\s*E?\\d{1,4}(?![0-9a-z])|\\b\\d{1,4}\\s*[-~]\\s*\\d{1,4}\\b",
+)
+private val HASH_OR_DIGITS = Regex("(?i)^(?:[0-9a-f]{8}|\\d+)$")
+private val SXXEYY = Regex("(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})(?!\\d)")
+
+private fun String.looksLikePackLabel(): Boolean =
+    BATCH_MARKER.containsMatchIn(this) ||
+        SEASON_ONLY.containsMatchIn(this) ||
+        RANGE_MARKER.containsMatchIn(this)
+
+/** Pure name check. [season] may be null (absolute numbering). */
+internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): Boolean {
+    if (name.looksLikePackLabel()) return false
+    val sxe = SXXEYY.findAll(name).toList()
+    if (sxe.isNotEmpty()) {
+        return sxe.any { m ->
+            val s = m.groupValues[1].toIntOrNull()
+            val e = m.groupValues[2].toIntOrNull()
+            e == episode && (season == null || s == season)
+        }
+    }
+    val ep = Regex("(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*$episode(?![0-9])")
+    if (ep.containsMatchIn(name)) return true
+    val dash = Regex("(?<![\\w.])\\s*-\\s*0*$episode(?![\\w])")
+    return dash.containsMatchIn(name)
+}
+
+/** True when a torrent stream is a multi-file pack / season pack. */
+private fun StreamDto.looksLikePack(): Boolean {
+    val data = streamData
+    if (data?.parsedFile?.seasonPack == true) return true
+    if (data?.folderName?.looksLikePackLabel() == true) return true
+    if (data?.torrent?.title?.looksLikePackLabel() == true) return true
+    return behaviorHints?.filename?.looksLikePackLabel() == true
+}
+
+internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolean {
+    val isTorrent = infoHash != null || streamData?.torrent != null
+    if (isTorrent && looksLikePack()) return false
+    val names = listOfNotNull(
+        behaviorHints?.filename,
+        streamData?.torrent?.title,
+        streamData?.folderName,
+    ).filter { it.isNotBlank() }
+    if (names.isEmpty()) return !isTorrent
+    return names.any { filenameMatchesEpisode(it, expected.season, expected.episode ?: return false) }
+}
+
+internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Boolean {
+    val episode = expected.absolute ?: expected.episode ?: return false
+    val season = if (expected.absolute != null) null else expected.season
+    return filenameMatchesEpisode(name, season, episode)
+}
 
 internal fun streamReleaseGroup(stream: StreamDto): String? {
     val filename = stream.behaviorHints?.filename
     if (filename != null) {
         BRACKET_GROUP.findAll(filename).forEach { match ->
             val group = match.groupValues[1].trim()
-            if (group.isNotEmpty() && group.lowercase(Locale.US) !in GROUP_TAGS) return group
+            if (group.isEmpty() || group.lowercase(Locale.US) in GROUP_TAGS) return@forEach
+            if (group.length > 30 || HASH_OR_DIGITS.matches(group)) return@forEach
+            return group
         }
-        TRAILING_GROUP.find(filename)?.groupValues?.get(1)?.trim()?.takeIf {
-            it.isNotEmpty() && it.lowercase(Locale.US) !in GROUP_TAGS && it.any(Char::isLetter)
-        }?.let { return it }
     }
     return stream.streamData?.parsedFile?.releaseGroup?.trim()?.takeIf(String::isNotEmpty)
 }
@@ -138,52 +188,18 @@ internal fun formatStreamVideoTitle(
     .joinToString(" • ")
     .ifBlank { "Video" }
 
-internal fun mergeEpisodeVideos(nowMillis: Long, vararg groups: List<VideoDto>): List<VideoDto> {
-    val validVideos = groups.asSequence().flatten()
-        .filter { (it.season ?: -1) >= 0 && (it.episode ?: 0) > 0 }
-        .toList()
-    val futureOnlyEpisodes = validVideos
-        .groupBy { it.season!! to it.episode!! }
-        .filterValues { videos ->
-            videos.all { video -> video.releaseTimeMillis()?.let { it > nowMillis } == true }
-        }
-        .keys
-
+internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> {
     val episodes = LinkedHashMap<Pair<Int, Int>, VideoDto>()
-    for (video in validVideos) {
-        val season = video.season!!
-        val episode = video.episode!!
+    for (video in groups.asSequence().flatten()) {
+        val season = video.season?.takeIf { it >= 0 } ?: continue
+        val episode = video.episode?.takeIf { it > 0 } ?: continue
         val key = season to episode
-        if (key in futureOnlyEpisodes) continue
-
         val current = episodes[key]
         if (current == null || video.completenessScore() > current.completenessScore()) {
             episodes[key] = video
         }
     }
-
-    return episodes.values
-        .sortedWith(compareBy<VideoDto>({ it.season }, { it.episode }))
-}
-
-private fun VideoDto.releaseTimeMillis(): Long? = released?.let(::parseReleaseTimeMillis)
-
-private fun parseReleaseTimeMillis(value: String): Long? {
-    val patterns = listOf(
-        "yyyy-MM-dd'T'HH:mm:ss.SSSX",
-        "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "yyyy-MM-dd'T'HH:mm:ssX",
-    )
-    for (pattern in patterns) {
-        val parser = SimpleDateFormat(pattern, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        val position = ParsePosition(0)
-        val parsed = parser.parse(value, position)
-        if (parsed != null && position.index == value.length) return parsed.time
-    }
-    return null
+    return episodes.values.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
 }
 
 private fun VideoDto.completenessScore(): Int = listOf(
@@ -198,7 +214,6 @@ private fun VideoDto.completenessScore(): Int = listOf(
 
 private val EPISODE_TITLE_PREFIX = Regex("^(?:S\\d+[\\s:_.-]*E\\d+|Episode\\s+\\d+|Ep\\.?\\s*\\d+)\\s*[-–—:]\\s*")
 private val BRACKET_GROUP = Regex("\\[([^]]+)]")
-private val TRAILING_GROUP = Regex("-([A-Za-z0-9][A-Za-z0-9._-]*)\\.[^.]+$")
 private val INDEXER_MARKER = Regex("(?:⚙️|🔍|📡|🏷️)\\s*([^\\n]+)")
 private val GROUP_TAGS = setOf(
     "1080p", "2160p", "720p", "480p", "4320p", "1440p", "4k", "uhd", "hevc", "x265", "h265", "aac",

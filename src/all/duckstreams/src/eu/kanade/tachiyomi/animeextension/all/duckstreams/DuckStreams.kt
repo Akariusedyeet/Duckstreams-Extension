@@ -472,17 +472,31 @@ abstract class DuckStreams :
             .addPathSegment("${media.streamId}.json")
             .build()
 
-        return try {
-            val streamHeaders = headers.newBuilder()
-                .set("User-Agent", "AIOStreams")
-                .build()
+        val streamHeaders = headers.newBuilder()
+            .set("User-Agent", "AIOStreams/DuckStreams")
+            .build()
+        val response = try {
             client.get(url, streamHeaders)
-                .parseAs<StreamResultDto>()
-                .streams
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: Exception) {
+            val reason = e.message ?: e::class.simpleName ?: "unknown error"
+            throw IllegalStateException(
+                "AIOStreams stream request failed for ${media.type}/${media.streamId}: $reason",
+                e,
+            )
+        }
+
+        return try {
+            response.parseAs<StreamResultDto>().streams
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val reason = e.message ?: e::class.simpleName ?: "unknown error"
+            throw IllegalStateException(
+                "AIOStreams stream response parse failed for ${media.type}/${media.streamId}: $reason",
+                e,
+            )
         }
     }
 
@@ -811,9 +825,6 @@ abstract class DuckStreams :
 
         private const val NO_MANIFEST_ERROR =
             "Could not load the stream addon manifest. Check the URL and your connection."
-        private const val NO_DIRECT_LINKS_ERROR =
-            "No cached direct links found. In AIOStreams enable 'Cached only' and disable torrent results."
-
         private val RESOLUTION_PRIORITY = listOf("4320p", "2160p", "1440p", "1080p", "720p", "480p")
 
         private val RESOLUTION_REGEX = Regex(

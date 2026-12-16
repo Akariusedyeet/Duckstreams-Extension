@@ -97,6 +97,7 @@ internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolea
     title?.lineSequence()?.drop(1)?.firstOrNull(),
 ).firstOrNull { it?.isNotBlank() == true }
     ?.let { filenameMatchesEpisode(it, expected) }
+    ?: false
 
 internal fun streamReleaseGroup(stream: StreamDto): String? {
     val filename = stream.behaviorHints?.filename

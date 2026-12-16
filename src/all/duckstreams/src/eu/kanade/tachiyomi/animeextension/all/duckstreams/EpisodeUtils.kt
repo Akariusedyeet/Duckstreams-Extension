@@ -68,11 +68,7 @@ internal data class ExpectedEpisode(
 
 internal fun expectedEpisode(media: MediaUrl): ExpectedEpisode {
     val match = media.videoId?.let(ANIME_EPISODE_ID::matchEntire)
-    val absolute = if (match != null) {
-        match.groupValues[1].toIntOrNull()?.takeIf { it > 0 }
-    } else {
-        media.episode
-    }
+    val absolute = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
     return ExpectedEpisode(absolute, media.season, media.episode)
 }
 
@@ -88,7 +84,7 @@ internal fun filenameMatchesEpisode(filename: String, expected: ExpectedEpisode)
     } else {
         false
     }
-    return absolute || seasonEpisode
+    return if (expected.absolute != null) absolute else seasonEpisode
 }
 
 internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolean = sequenceOf(

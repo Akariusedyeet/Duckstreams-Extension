@@ -223,15 +223,15 @@ class SearchUtilsTest {
     }
 
     @Test
-    fun `tt mirror anime genre uses absolute id instead of season episode`() {
-        val videos = (1..1180).filterNot { it == 628 }.map { absolute ->
+    fun `tt mirror anime genre uses season episode ids`() {
+        val videos = (1..1179).map { absolute ->
             val season = if (absolute == 1025) 21 else 1
             val episode = if (absolute == 1025) 134 else absolute
             VideoDto(
-                id = "kitsu:12:$absolute",
+                id = "tt0388629:$season:$episode",
                 season = season,
                 episode = episode,
-                title = "Episode $absolute - One Piece",
+                title = "Episode $episode - One Piece",
             )
         } + (1..63).map { special ->
             VideoDto(id = "tt0388629:0:$special", season = 0, episode = special)
@@ -240,9 +240,10 @@ class SearchUtilsTest {
             MetaDto(id = "tt0388629", type = "series", genres = listOf("Anime"), videos = videos),
             MediaUrl("series", "series", "tt0388629"),
         )
-        val target = episodes.single { it.url.contains("v:kitsu:12:1025") }
+        val target = episodes.single { it.url.contains("v:tt0388629:21:134") }
 
-        assertEquals(1025F, target.episode_number)
+        assertEquals(134F, target.episode_number)
+        assertTrue(target.url.contains("e:21:134|v:tt0388629:21:134"))
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
     }
 
@@ -252,9 +253,18 @@ class SearchUtilsTest {
             MediaUrl("series", "series", "kitsu:12", season = 21, episode = 134, videoId = "kitsu:12:1025"),
         )
         assertTrue(filenameMatchesEpisode("One Piece - 1025 - title.mkv", expected))
+        assertTrue(filenameMatchesEpisode("One Piece e1025 title.mkv", expected))
         assertFalse(filenameMatchesEpisode("One Piece - 134 - title.mkv", expected))
         assertFalse(filenameMatchesEpisode("One Piece - 10250 - title.mkv", expected))
-        assertTrue(filenameMatchesEpisode("Season 21/One Piece S21E134.mkv", expected))
+        assertFalse(filenameMatchesEpisode("Season 21/One Piece S21E134.mkv", expected))
+
+        val tvdbExpected = expectedEpisode(
+            MediaUrl("series", "series", "tt0388629", season = 21, episode = 134, videoId = "tt0388629:21:134"),
+        )
+        assertEquals(null, tvdbExpected.absolute)
+        assertFalse(filenameMatchesEpisode("One Piece - 134.mkv", tvdbExpected))
+        assertFalse(filenameMatchesEpisode("One Piece - 1025.mkv", tvdbExpected))
+        assertTrue(filenameMatchesEpisode("One Piece S21E134.mkv", tvdbExpected))
 
         val stream = StreamDto(
             title = "Torrentio\n1080p\nSeason 20/One Piece - 1025 - title.mkv",

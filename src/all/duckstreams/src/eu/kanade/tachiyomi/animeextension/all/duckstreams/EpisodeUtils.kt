@@ -6,9 +6,8 @@ import java.util.Locale
 internal val ANIME_EPISODE_ID = Regex("^(?:kitsu|mal|anilist|anidb):\\d+:(\\d+)$")
 internal val ANIME_ID_PREFIX = Regex("^(?:kitsu|mal|anilist|anidb):", RegexOption.IGNORE_CASE)
 
-internal fun MetaDto?.isAnime(): Boolean =
-    this?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
-        this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
+internal fun MetaDto?.isAnime(): Boolean = this?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
+    this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
 
 internal fun MetaDto?.hasAbsoluteAnimeIds(): Boolean = this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
 

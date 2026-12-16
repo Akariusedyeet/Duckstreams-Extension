@@ -252,18 +252,37 @@ internal fun formatStreamVideoTitle(
     format: String?,
     language: String?,
     addon: String?,
-): String = listOfNotNull(
-    releaseGroup?.let { "[$it]" },
-    indexer,
-    resolution,
-    bitrate,
-    size,
-    format,
-    language,
-    addon,
-).distinctBy { it.lowercase(Locale.US) }
-    .joinToString(" • ")
-    .ifBlank { "Video" }
+    isTorrent: Boolean = false,
+): String {
+    val seen = mutableSetOf<String>()
+    fun part(icon: String, value: String?): String? {
+        val text = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        if (!seen.add(text.lowercase(Locale.US))) return null
+        return "$icon $text"
+    }
+
+    // Two scannable lines: what it is first, then technical details and origin.
+    val hasDetails = listOf(releaseGroup, indexer, resolution, bitrate, size, format, language, addon)
+        .any { !it.isNullOrBlank() }
+    val primary = listOfNotNull(
+        part("🎬", resolution),
+        part("📦", size),
+        part("🗣️", language),
+        if (hasDetails) part(if (isTorrent) "🧲" else "🌐", if (isTorrent) "Torrent" else "HTTP") else null,
+    )
+    val secondary = listOfNotNull(
+        part("⚡", bitrate),
+        part("🎞️", format),
+        part("🏷️", releaseGroup),
+        part("📡", indexer),
+        part("🧩", addon),
+    )
+    return listOf(primary, secondary)
+        .map { it.joinToString("  •  ") }
+        .filter(String::isNotEmpty)
+        .joinToString("\n")
+        .ifBlank { "🎬 Video" }
+}
 
 internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> {
     val episodes = LinkedHashMap<Pair<Int, Int>, VideoDto>()

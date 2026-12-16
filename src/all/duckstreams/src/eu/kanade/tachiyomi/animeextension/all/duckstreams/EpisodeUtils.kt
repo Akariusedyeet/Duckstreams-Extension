@@ -30,7 +30,11 @@ internal fun episodeNumber(video: VideoDto, index: Int, isAnime: Boolean): Int? 
 }
 
 internal fun episodeNumbers(videos: List<VideoDto>, isAnime: Boolean, baseId: String): List<Int?> {
-    if (!isAnime) return videos.indices.map { it + 1 }
+    if (!isAnime) {
+        return videos.mapIndexed { index, video ->
+            video.episode?.takeIf { it > 0 } ?: (index + 1)
+        }
+    }
 
     val idMatches = videos.map { ANIME_EPISODE_ID.matchEntire(it.id) }
     val idBases = idMatches.mapNotNull { it?.value?.substringBeforeLast(':') }.distinct()
@@ -45,12 +49,28 @@ internal fun episodeNumbers(videos: List<VideoDto>, isAnime: Boolean, baseId: St
     }
 
     // Per-season metadata (TVDB, or separate Kitsu entries per season) restarts at episode 1.
-    // Keep that local number: AnymeX parses "Season N - Episode M" from the episode title, so a
-    // synthetic cumulative offset would display Season 2 as Episode 25+ inside the Season 2 filter.
-    return videos.map { video ->
+    // Anime has no season selector in the host, so offset each season by the episodes before it
+    // and show one continuous episode list. Playback URLs keep the original season/episode.
+    val seasonMaxEpisode = HashMap<Int, Int>()
+    for (video in videos) {
+        val season = video.season ?: 1
         val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
             ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-        video.episode?.takeIf { it > 0 } ?: idEpisode
+        val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: continue
+        seasonMaxEpisode[season] = maxOf(seasonMaxEpisode[season] ?: 0, localEpisode)
+    }
+    val seasonOffsets = HashMap<Int, Int>()
+    var priorEpisodes = 0
+    for (season in seasonMaxEpisode.keys.sorted()) {
+        seasonOffsets[season] = priorEpisodes
+        priorEpisodes += seasonMaxEpisode.getValue(season)
+    }
+    return videos.map { video ->
+        val season = video.season ?: 1
+        val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: return@map null
+        seasonOffsets.getValue(season) + localEpisode
     }
 }
 
@@ -89,13 +109,13 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
             ?.takeIf(String::isNotBlank)
             ?: "Episode $number"
 
-        val episodeName = if (!isAnime) {
+        // AnymeX derives its season selector from "Season N" in the episode title. Keep that only
+        // for live-action TV episodes; anime stays one continuous numbered list.
+        val episodeName = if (isAnime) {
             title
         } else {
-            // AnymeX derives the season filter and displayed episode number from this title, so the
-            // episode number must be the metadata's own numbering: local per season for per-season
-            // ids, and absolute for same-id long-running series (e.g. One Piece kitsu:12:1025).
-            "Season $season - Episode $number - $title"
+            val displayEpisode = episode.takeIf { it > 0 } ?: number
+            "Season $season - Episode $displayEpisode - $title"
         }
 
         SEpisode.create().apply {
@@ -353,7 +373,10 @@ private fun VideoDto.completenessScore(): Int = listOf(
     id,
 ).count { !it.isNullOrBlank() }
 
-private val EPISODE_TITLE_PREFIX = Regex("^(?:S\\d+[\\s:_.-]*E\\d+|Episode\\s+\\d+|Ep\\.?\\s*\\d+)\\s*[-–—:]\\s*")
+private val EPISODE_TITLE_PREFIX = Regex(
+    "^(?:S\\d+[\\s:_.-]*E\\d+|Season\\s+\\d+[\\s,:-]+(?:Episode|Ep\\.?)\\s*\\d+|Episode\\s+\\d+|Ep\\.?\\s*\\d+)\\s*[-–—:]?\\s*",
+    RegexOption.IGNORE_CASE,
+)
 private val BRACKET_GROUP = Regex("\\[([^]]+)]")
 private val INDEXER_MARKER = Regex("(?:⚙️|🔍|📡|🏷️)\\s*([^\\n]+)")
 private val GROUP_TAGS = setOf(

@@ -67,6 +67,7 @@ The metadata and episode updates in this release include:
 - AIOMetadata as the default catalogue and metadata source; no Cinemeta fallback is used.
 - Improved search filtering/ranking and metadata ID/type handling.
 - Season/episode mapping based on provider metadata, with deterministic ordering and duplicate handling.
+- Anime episodes are listed as one continuous numbered list without a season selector; live-action TV episodes keep season grouping.
 - Legitimate season 0 specials are retained when supplied by the metadata provider.
 - IMDb ratings are included in the extension description when valid ratings are supplied; missing or invalid ratings are omitted.
 - Regression tests cover episode/season mapping, specials, and rating handling.

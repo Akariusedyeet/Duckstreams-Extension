@@ -164,14 +164,14 @@ class SearchUtilsTest {
 
         assertEquals(
             listOf(
-                "Season 1 - Episode 1 - Ryomen Sukuna",
-                "Season 1 - Episode 2 - For Myself",
-                "Season 2 - Episode 1 - Hidden Inventory",
+                "Ryomen Sukuna",
+                "For Myself",
+                "Hidden Inventory",
             ),
             episodes.map { it.name },
         )
-        assertEquals(listOf(1F, 2F, 1F), episodes.map { it.episode_number })
-        assertFalse(episodes.any { it.name.startsWith("Season 4") })
+        assertEquals(listOf(1F, 2F, 3F), episodes.map { it.episode_number })
+        assertFalse(episodes.any { it.name.contains("Season") })
     }
 
     @Test
@@ -186,7 +186,13 @@ class SearchUtilsTest {
             MediaUrl("series", "series", "tt4508902"),
         )
 
-        assertEquals(listOf("Waking Up to a Nightmare", "Unfathomable"), episodes.map { it.name })
+        assertEquals(
+            listOf(
+                "Season 3 - Episode 1 - Waking Up to a Nightmare",
+                "Season 3 - Episode 2 - Unfathomable",
+            ),
+            episodes.map { it.name },
+        )
     }
 
     @Test
@@ -208,7 +214,13 @@ class SearchUtilsTest {
             MediaUrl("series", "series", "tt1"),
         )
 
-        assertEquals(listOf("Pilot", "Next Week"), episodes.map { it.name })
+        assertEquals(
+            listOf(
+                "Season 1 - Episode 1 - Pilot",
+                "Season 1 - Episode 2 - Next Week",
+            ),
+            episodes.map { it.name },
+        )
     }
 
     @Test
@@ -303,7 +315,7 @@ class SearchUtilsTest {
             title = "One Piece S21E133",
         )
 
-        assertEquals("Season 21 - Episode 1025 - One Piece", episode.name)
+        assertEquals("One Piece", episode.name)
         assertEquals("series", media.type)
         assertEquals("kitsu:12:1025", media.streamId)
         assertEquals(ExpectedEpisode(1025, 21, 134), expectedEpisode(media))
@@ -360,7 +372,7 @@ class SearchUtilsTest {
         assertEquals(1, episodes.size)
         assertEquals(1025F, episodes.single().episode_number)
         assertTrue(episodes.single().url.contains("e:1:1025|v:kitsu:12:1025"))
-        assertEquals("Season 1 - Episode 1025 - One Piece", episodes.single().name)
+        assertEquals("One Piece", episodes.single().name)
     }
 
     @Test
@@ -419,13 +431,13 @@ class SearchUtilsTest {
 
         assertEquals(1025F, target.episode_number)
         assertTrue(target.url.contains("e:21:134|v:kitsu:12:1025"))
-        assertEquals("Season 21 - Episode 1025 - One Piece", target.name)
+        assertEquals("One Piece", target.name)
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
         assertFalse(episodes.any { it.name.startsWith("Special") })
     }
 
     @Test
-    fun `tt mirror anime genre keeps local episode numbers per season`() {
+    fun `tt mirror anime genre uses continuous episode numbers`() {
         val videos = listOf(
             VideoDto(id = "tt0388629:1:1", season = 1, episode = 1, title = "Episode 1 - One Piece"),
             VideoDto(id = "tt0388629:1:2", season = 1, episode = 2, title = "Episode 2 - One Piece"),
@@ -441,15 +453,16 @@ class SearchUtilsTest {
         )
         val target = episodes.single { it.url.contains("v:tt0388629:2:2") }
 
-        assertEquals(listOf(1F, 2F, 3F, 1F, 2F), episodes.map { it.episode_number })
+        assertEquals(listOf(1F, 2F, 3F, 4F, 5F), episodes.map { it.episode_number })
         assertTrue(target.url.contains("e:2:2|v:tt0388629:2:2"))
-        assertEquals("Season 2 - Episode 2 - One Piece", target.name)
+        assertEquals("One Piece", target.name)
+        assertFalse(episodes.any { it.name.contains("Season") })
         assertEquals(ExpectedEpisode(null, 2, 2), expectedEpisode(parseMediaUrl(target.url)!!))
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
     }
 
     @Test
-    fun `per season kitsu ids keep local episode numbers`() {
+    fun `per season kitsu ids use continuous anime episode numbers`() {
         val videos = (1..13).map { episode ->
             VideoDto(
                 id = "kitsu:11469:$episode",
@@ -472,13 +485,40 @@ class SearchUtilsTest {
         )
         val target = episodes.single { it.url.contains("v:kitsu:12268:1") }
 
-        assertEquals((1..13).map { it.toFloat() } + listOf(1F, 2F), episodes.map { it.episode_number })
+        assertEquals((1..15).map { it.toFloat() }, episodes.map { it.episode_number })
         assertTrue(target.url.contains("e:2:1|v:kitsu:12268:1"))
-        assertEquals("Season 2 - Episode 1 - That's the Idea, Ochaco", target.name)
+        assertEquals("That's the Idea, Ochaco", target.name)
+        assertFalse(episodes.any { it.name.contains("Season") })
         assertEquals(ExpectedEpisode(null, 2, 1), expectedEpisode(parseMediaUrl(target.url)!!))
         val firstSeason = episodes.first()
         assertTrue(firstSeason.url.contains("e:1:1|v:kitsu:11469:1"))
-        assertEquals("Season 1 - Episode 1 - Season 1 episode 1", firstSeason.name)
+        assertEquals("Episode 1", firstSeason.name)
+    }
+
+    @Test
+    fun `live action tv episodes keep season grouping and local episode numbers`() {
+        val episodes = buildEpisodeList(
+            MetaDto(
+                id = "tt1",
+                type = "series",
+                videos = listOf(
+                    VideoDto(id = "tt1:1:1", season = 1, episode = 1, title = "Pilot"),
+                    VideoDto(id = "tt1:1:2", season = 1, episode = 2, title = "Second"),
+                    VideoDto(id = "tt1:2:1", season = 2, episode = 1, title = "Premiere"),
+                ),
+            ),
+            MediaUrl("series", "series", "tt1"),
+        )
+
+        assertEquals(
+            listOf(
+                "Season 1 - Episode 1 - Pilot",
+                "Season 1 - Episode 2 - Second",
+                "Season 2 - Episode 1 - Premiere",
+            ),
+            episodes.map { it.name },
+        )
+        assertEquals(listOf(1F, 2F, 1F), episodes.map { it.episode_number })
     }
 
     @Test

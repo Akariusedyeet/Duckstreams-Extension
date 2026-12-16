@@ -25,6 +25,15 @@ internal fun String.normalizedTitle(): String = lowercase(Locale.US)
     .filter(String::isNotBlank)
     .joinToString(" ")
 
+internal fun String.compactTitle(): String = lowercase(Locale.US).filter(Char::isLetterOrDigit)
+
+internal fun String.matchesExactTitle(other: String): Boolean {
+    val normalized = normalizedTitle()
+    val otherNormalized = other.normalizedTitle()
+    if (normalized.isEmpty() || otherNormalized.isEmpty()) return false
+    return normalized == otherNormalized || compactTitle() == other.compactTitle()
+}
+
 internal fun String.matchesTitleQuery(query: String): Boolean {
     val normalized = normalizedTitle()
     val normalizedQuery = query.normalizedTitle()
@@ -36,7 +45,45 @@ internal fun String.matchesTitleQuery(query: String): Boolean {
     if (normalizedQuery.split(' ').any { it in TITLE_STOP_WORDS } && !normalized.contains(normalizedQuery)) {
         return false
     }
+    val compactQuery = query.compactTitle()
+    if (compactQuery.length >= 3 && compactTitle().contains(compactQuery)) return true
     return queryTokens.all { it in titleTokens }
+}
+
+internal fun titleMatchRank(title: String, query: String): Int {
+    val titleNormalized = title.normalizedTitle()
+    val queryNormalized = query.normalizedTitle()
+    val titleCompact = title.compactTitle()
+    val queryCompact = query.compactTitle()
+    return when {
+        queryNormalized.isEmpty() || queryCompact.isEmpty() -> 3
+        titleNormalized == queryNormalized || titleCompact == queryCompact -> 0
+        titleNormalized.startsWith("$queryNormalized ") || titleCompact.startsWith(queryCompact) -> 1
+        titleNormalized.contains(" $queryNormalized ") ||
+            (queryCompact.length >= 3 && titleCompact.contains(queryCompact)) -> 2
+        else -> 3
+    }
+}
+
+internal fun titleSimilarityScore(title: String, query: String): Int {
+    val titleTokens = title.normalizedTitle().titleTokens()
+    val queryTokens = query.normalizedTitle().titleTokens()
+    val overlap = queryTokens.count { it in titleTokens }
+    val extraTokens = (titleTokens.size - overlap).coerceAtLeast(0)
+    val titleCompact = title.compactTitle()
+    val queryCompact = query.compactTitle()
+    var score = overlap * 10 - extraTokens
+
+    if (queryCompact.isNotEmpty()) {
+        score += when {
+            titleCompact == queryCompact -> 100
+            titleCompact.startsWith(queryCompact) -> 30
+            queryCompact.length >= 3 && titleCompact.contains(queryCompact) -> 15
+            else -> 0
+        }
+        score += titleCompact.commonPrefixWith(queryCompact).length
+    }
+    return score
 }
 
 internal fun preferredFallbackFlags(language: String, languageMatches: List<Boolean>): List<Boolean> {

@@ -117,32 +117,24 @@ abstract class DuckStreams :
             .distinctBy { "${it.type.lowercase(Locale.US)}:${it.id}" }
 
         // Some addons advertise a search extra but ignore the query and return their popular list.
-        val results = searchableCatalogs
-            .flatMap { fetchCatalog(manifestUrl, it, query) }
-            .filter { it.matchesQuery(query) }
+        val rawResults = searchableCatalogs.flatMap { fetchCatalog(manifestUrl, it, query) }
+        val strictResults = rawResults.filter { it.matchesQuery(query) }
+
+        // Providers resolve romaji/synonym queries to localized titles ("Boku no Hero Academia" -> "My Hero Academia").
+        // Prefer strict matches, but keep ranked provider results when none match word-for-word.
+        val results = strictResults.ifEmpty { rawResults }
 
         return rankByQuery(results, query)
-            .distinctBy { it.title.normalizedTitle() to (parseMediaUrl(it.url)?.type ?: "") }
+            .distinctBy { it.title.compactTitle() to (parseMediaUrl(it.url)?.type ?: "") }
     }
 
     private fun SAnime.matchesQuery(query: String): Boolean = title.matchesTitleQuery(query)
 
-    private fun rankByQuery(animes: List<SAnime>, query: String): List<SAnime> {
-        val normalizedQuery = query.normalizedTitle()
-        val rank: (SAnime) -> Int = { anime ->
-            val title = anime.title.normalizedTitle()
-            when {
-                title == normalizedQuery -> 0
-                title.startsWith("$normalizedQuery ") -> 1
-                title.contains(" $normalizedQuery ") -> 2
-                else -> 3
-            }
-        }
-        return animes.sortedWith(
-            compareBy<SAnime> { rank(it) }
-                .thenBy { if (ANIME_ID_PREFIX.containsMatchIn(parseMediaUrl(it.url)?.baseId.orEmpty())) 0 else 1 },
-        )
-    }
+    private fun rankByQuery(animes: List<SAnime>, query: String): List<SAnime> = animes.sortedWith(
+        compareBy<SAnime> { titleMatchRank(it.title, query) }
+            .thenByDescending { titleSimilarityScore(it.title, query) }
+            .thenBy { if (ANIME_ID_PREFIX.containsMatchIn(parseMediaUrl(it.url)?.baseId.orEmpty())) 0 else 1 },
+    )
 
     private suspend fun fetchCatalog(
         manifestUrl: String,
@@ -241,7 +233,7 @@ abstract class DuckStreams :
                 val matchingType = meta.type.isBlank() ||
                     meta.type.equals(current.metadataType, ignoreCase = true) || metaStreamType == current.type
                 val matchingTitle = current.season != null || anime.title.isBlank() || meta.name.isBlank() ||
-                    meta.name.normalizedTitle() == anime.title.normalizedTitle()
+                    meta.name.matchesExactTitle(anime.title)
                 if (matchingType && matchingTitle) return current
                 metadataMismatch = true
             }
@@ -251,7 +243,7 @@ abstract class DuckStreams :
         if (query.isBlank()) return current.takeUnless { metadataMismatch }
 
         val exactMatch = getSearchEntries(query).firstOrNull {
-            it.title.normalizedTitle() == query.normalizedTitle()
+            it.title.matchesExactTitle(query)
         } ?: return current.takeUnless { metadataMismatch }
         val resolved = parseMediaUrl(exactMatch.url) ?: return current.takeUnless { metadataMismatch }
         if (current != null && resolved.type != current.type) return current
@@ -320,9 +312,8 @@ abstract class DuckStreams :
 
     private suspend fun findAnimeEntry(title: String): MediaUrl? {
         if (title.isBlank()) return null
-        val normalized = title.normalizedTitle()
         return getSearchEntries(title).asSequence()
-            .filter { it.title.normalizedTitle() == normalized }
+            .filter { it.title.matchesExactTitle(title) }
             .mapNotNull { parseMediaUrl(it.url) }
             .firstOrNull { ANIME_ID_PREFIX.containsMatchIn(it.baseId) }
     }

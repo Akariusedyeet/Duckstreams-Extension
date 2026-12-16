@@ -46,6 +46,37 @@ class SearchUtilsTest {
     }
 
     @Test
+    fun `query matching handles compact spelling and punctuation variants`() {
+        assertTrue("DAN DA DAN".matchesTitleQuery("Dandadan"))
+        assertTrue("DAN DA DAN".matchesTitleQuery("DAN DA DAN"))
+        assertTrue("Re:ZERO -Starting Life in Another World-".matchesTitleQuery("ReZero"))
+        assertFalse("Dandarin Rules".matchesTitleQuery("Dandadan"))
+        assertFalse("Attack on Titan".matchesTitleQuery("It"))
+        assertTrue("One Piece".matchesExactTitle("ONE PIECE"))
+        assertTrue("DAN DA DAN".matchesExactTitle("Dandadan"))
+        assertFalse("My Hero Academia: Vigilantes".matchesExactTitle("My Hero Academia"))
+    }
+
+    @Test
+    fun `fuzzy ranking prefers exact localized main titles over longer variants`() {
+        assertEquals(0, titleMatchRank("DAN DA DAN", "Dandadan"))
+        assertEquals(0, titleMatchRank("One Piece", "One Piece"))
+        assertEquals(1, titleMatchRank("ONE PIECE (2023)", "One Piece"))
+        assertTrue(
+            titleSimilarityScore("My Hero Academia", "Boku no Hero Academia") >
+                titleSimilarityScore("My Hero Academia: Vigilantes", "Boku no Hero Academia"),
+        )
+        assertTrue(
+            titleSimilarityScore("My Hero Academia", "Boku no Hero Academia") >
+                titleSimilarityScore("My Hero Academia Season 2", "Boku no Hero Academia"),
+        )
+        assertTrue(
+            titleSimilarityScore("Attack on Titan", "Shingeki no Kyojin") >
+                titleSimilarityScore("Attack on Titan: Picture Drama", "Shingeki no Kyojin"),
+        )
+    }
+
+    @Test
     fun `language fallback only marks first stream when preferred language is unavailable`() {
         assertEquals(listOf(true, false), preferredFallbackFlags("en", listOf(false, false)))
         assertEquals(listOf(false, true), preferredFallbackFlags("en", listOf(false, true)))
@@ -189,7 +220,7 @@ class SearchUtilsTest {
             title = "One Piece S21E133",
         )
 
-        assertEquals("S21E134 - One Piece", episode.name)
+        assertEquals("Season 21 - Episode 1025 - One Piece", episode.name)
         assertEquals("series", media.type)
         assertEquals("kitsu:12:1025", media.streamId)
         assertEquals(ExpectedEpisode(1025, 21, 134), expectedEpisode(media))
@@ -246,7 +277,7 @@ class SearchUtilsTest {
         assertEquals(1, episodes.size)
         assertEquals(1025F, episodes.single().episode_number)
         assertTrue(episodes.single().url.contains("e:1:1025|v:kitsu:12:1025"))
-        assertEquals("Episode 1025 - One Piece", episodes.single().name)
+        assertEquals("Season 1 - Episode 1025 - One Piece", episodes.single().name)
     }
 
     @Test
@@ -305,34 +336,66 @@ class SearchUtilsTest {
 
         assertEquals(1025F, target.episode_number)
         assertTrue(target.url.contains("e:21:134|v:kitsu:12:1025"))
-        assertEquals("S21E134 - One Piece", target.name)
+        assertEquals("Season 21 - Episode 1025 - One Piece", target.name)
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
         assertFalse(episodes.any { it.name.startsWith("Special") })
     }
 
     @Test
-    fun `tt mirror anime genre uses season episode ids`() {
-        val videos = (1..1179).map { absolute ->
-            val season = if (absolute == 1025) 21 else 1
-            val episode = if (absolute == 1025) 134 else absolute
-            VideoDto(
-                id = "tt0388629:$season:$episode",
-                season = season,
-                episode = episode,
-                title = "Episode $episode - One Piece",
-            )
-        } + (1..63).map { special ->
+    fun `tt mirror anime genre uses season episode ids with cumulative episode numbers`() {
+        val videos = listOf(
+            VideoDto(id = "tt0388629:1:1", season = 1, episode = 1, title = "Episode 1 - One Piece"),
+            VideoDto(id = "tt0388629:1:2", season = 1, episode = 2, title = "Episode 2 - One Piece"),
+            VideoDto(id = "tt0388629:1:3", season = 1, episode = 3, title = "Episode 3 - One Piece"),
+            VideoDto(id = "tt0388629:2:1", season = 2, episode = 1, title = "Episode 4 - One Piece"),
+            VideoDto(id = "tt0388629:2:2", season = 2, episode = 2, title = "Episode 5 - One Piece"),
+        ) + (1..2).map { special ->
             VideoDto(id = "tt0388629:0:$special", season = 0, episode = special)
         }
         val episodes = buildEpisodeList(
             MetaDto(id = "tt0388629", type = "series", genres = listOf("Anime"), videos = videos),
             MediaUrl("series", "series", "tt0388629"),
         )
-        val target = episodes.single { it.url.contains("v:tt0388629:21:134") }
+        val target = episodes.single { it.url.contains("v:tt0388629:2:2") }
 
-        assertEquals(134F, target.episode_number)
-        assertTrue(target.url.contains("e:21:134|v:tt0388629:21:134"))
+        assertEquals(5F, target.episode_number)
+        assertTrue(target.url.contains("e:2:2|v:tt0388629:2:2"))
+        assertEquals("Season 2 - Episode 5 - One Piece", target.name)
+        assertEquals(ExpectedEpisode(null, 2, 2), expectedEpisode(parseMediaUrl(target.url)!!))
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
+    }
+
+    @Test
+    fun `per season kitsu ids accumulate to absolute episode numbers`() {
+        val videos = (1..13).map { episode ->
+            VideoDto(
+                id = "kitsu:11469:$episode",
+                season = 1,
+                episode = episode,
+                title = "Season 1 episode $episode",
+            )
+        } + listOf(
+            VideoDto(id = "kitsu:12268:1", season = 2, episode = 1, title = "That's the Idea, Ochaco"),
+            VideoDto(id = "kitsu:12268:2", season = 2, episode = 2, title = "Roaring Sports Festival"),
+        )
+        val episodes = buildEpisodeList(
+            MetaDto(
+                id = "kitsu:11469",
+                type = "series",
+                genres = listOf("Anime"),
+                videos = videos,
+            ),
+            MediaUrl("series", "anime", "kitsu:11469"),
+        )
+        val target = episodes.single { it.url.contains("v:kitsu:12268:1") }
+
+        assertEquals((1..15).map { it.toFloat() }, episodes.map { it.episode_number })
+        assertTrue(target.url.contains("e:2:1|v:kitsu:12268:1"))
+        assertEquals("Season 2 - Episode 14 - That's the Idea, Ochaco", target.name)
+        assertEquals(ExpectedEpisode(null, 2, 1), expectedEpisode(parseMediaUrl(target.url)!!))
+        val firstSeason = episodes.first()
+        assertTrue(firstSeason.url.contains("e:1:1|v:kitsu:11469:1"))
+        assertEquals("Season 1 - Episode 1 - Season 1 episode 1", firstSeason.name)
     }
 
     @Test
@@ -344,7 +407,8 @@ class SearchUtilsTest {
         assertTrue(filenameMatchesEpisode("One Piece e1025 title.mkv", expected))
         assertFalse(filenameMatchesEpisode("One Piece - 134 - title.mkv", expected))
         assertFalse(filenameMatchesEpisode("One Piece - 10250 - title.mkv", expected))
-        assertFalse(filenameMatchesEpisode("Season 21/One Piece S21E134.mkv", expected))
+        assertTrue(filenameMatchesEpisode("Season 21/One Piece S21E134.mkv", expected))
+        assertFalse(filenameMatchesEpisode("One Piece S21.mkv", expected))
 
         val tvdbExpected = expectedEpisode(
             MediaUrl("series", "series", "tt0388629", season = 21, episode = 134, videoId = "tt0388629:21:134"),

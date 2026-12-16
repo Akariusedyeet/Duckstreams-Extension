@@ -29,6 +29,46 @@ internal fun episodeNumber(video: VideoDto, index: Int, isAnime: Boolean): Int? 
     return index + 1
 }
 
+internal fun episodeNumbers(videos: List<VideoDto>, isAnime: Boolean, baseId: String): List<Int?> {
+    if (!isAnime) return videos.indices.map { it + 1 }
+
+    val idMatches = videos.map { ANIME_EPISODE_ID.matchEntire(it.id) }
+    val idBases = idMatches.mapNotNull { it?.value?.substringBeforeLast(':') }.distinct()
+    val usesAbsoluteIds = idMatches.all { it != null } &&
+        idBases.singleOrNull()?.equals(baseId, ignoreCase = true) == true
+    if (usesAbsoluteIds) {
+        return videos.mapIndexed { index, video ->
+            idMatches[index]?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+                ?: video.episode?.takeIf { it > 0 }
+                ?: episodeNumber(video, index, isAnime = true)
+        }
+    }
+
+    // AniZip and other metadata providers key episodes by absolute (cumulative) number, while
+    // per-season Kitsu/TVDB ids restart at 1. Offset each season by the episode span before it.
+    val seasonMaxEpisode = HashMap<Int, Int>()
+    for (video in videos) {
+        val season = video.season ?: 1
+        val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: continue
+        seasonMaxEpisode[season] = maxOf(seasonMaxEpisode[season] ?: 0, localEpisode)
+    }
+    val seasonOffsets = HashMap<Int, Int>()
+    var priorEpisodes = 0
+    for (season in seasonMaxEpisode.keys.sorted()) {
+        seasonOffsets[season] = priorEpisodes
+        priorEpisodes += seasonMaxEpisode.getValue(season)
+    }
+    return videos.map { video ->
+        val season = video.season ?: 1
+        val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: return@map null
+        seasonOffsets.getValue(season) + localEpisode
+    }
+}
+
 internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
     val rawVideos = meta?.videos.orEmpty()
     val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
@@ -46,9 +86,10 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
         rawVideos
     }
     val regular = mergeEpisodeVideos(videos).filter { (it.season ?: 0) != 0 }
+    val numbers = episodeNumbers(regular, isAnime, media.baseId)
 
     return regular.mapIndexedNotNull { index, video ->
-        val number = episodeNumber(video, index, isAnime) ?: return@mapIndexedNotNull null
+        val number = numbers[index] ?: return@mapIndexedNotNull null
         val season = video.season ?: 0
         val episode = video.episode ?: 0
         val videoId = video.id.takeIf(String::isNotBlank)
@@ -63,10 +104,11 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
 
         val episodeName = if (!isAnime) {
             title
-        } else if (season > 1 || episode != number) {
-            "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')} - $title"
         } else {
-            "Episode $number - $title"
+            // AnymeX derives the season filter from "Season N" and matches metadata by the absolute
+            // episode number parsed from the title. Using SxxEyy with a local number would collide
+            // with season 1 metadata for long-running anime (e.g. One Piece S20E01 -> absolute 878).
+            "Season $season - Episode $number - $title"
         }
 
         SEpisode.create().apply {
@@ -87,14 +129,17 @@ internal data class ExpectedEpisode(
 
 internal fun expectedEpisode(media: MediaUrl): ExpectedEpisode {
     val match = media.videoId?.let(ANIME_EPISODE_ID::matchEntire)
-    val absolute = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+    val idNumber = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+    // Per-season Kitsu/TVDB ids can equal the local episode number (e.g. kitsu:12268:1 for S2E1).
+    // Treat them as absolute only when they actually differ from the local episode.
+    val absolute = idNumber?.takeIf { media.episode == null || it != media.episode }
     return ExpectedEpisode(absolute, media.season, media.episode ?: absolute)
 }
 
 private val BATCH_MARKER = Regex("(?i)\\b(?:batch|complete|season\\s*pack|full\\s*season)\\b")
 private val SEASON_ONLY = Regex("(?i)\\bS\\d{1,2}\\b(?![\\s._-]*E)")
 private val RANGE_MARKER = Regex(
-    "(?i)E\\d{1,4}\\s*[-~]\\s*E?\\d{1,4}(?![0-9a-z])|\\b\\d{1,4}\\s*[-~]\\s*\\d{1,4}\\b",
+    "(?i)E\\d{1,4}\\s*[-~]\\s*E\\d{1,4}(?![0-9a-z])|\\b\\d{1,4}\\s*[-~]\\s*\\d{1,4}\\b",
 )
 private val HASH_OR_DIGITS = Regex("(?i)^(?:[0-9a-f]{8}|\\d+)$")
 private val SXXEYY = Regex("(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})(?!\\d)")

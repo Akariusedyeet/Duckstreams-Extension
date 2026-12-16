@@ -10,8 +10,7 @@ internal fun MetaDto?.isAnime(): Boolean =
     this?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
         this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
 
-internal fun MetaDto?.hasAbsoluteAnimeIds(): Boolean =
-    this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
+internal fun MetaDto?.hasAbsoluteAnimeIds(): Boolean = this?.videos.orEmpty().any { ANIME_EPISODE_ID.matches(it.id) }
 
 internal fun MetaDto?.needsAnimeNumbering(media: MediaUrl): Boolean {
     if (this == null) return false
@@ -97,10 +96,9 @@ private val RANGE_MARKER = Regex(
 private val HASH_OR_DIGITS = Regex("(?i)^(?:[0-9a-f]{8}|\\d+)$")
 private val SXXEYY = Regex("(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})(?!\\d)")
 
-private fun String.looksLikePackLabel(): Boolean =
-    BATCH_MARKER.containsMatchIn(this) ||
-        SEASON_ONLY.containsMatchIn(this) ||
-        RANGE_MARKER.containsMatchIn(this)
+private fun String.looksLikePackLabel(): Boolean = BATCH_MARKER.containsMatchIn(this) ||
+    SEASON_ONLY.containsMatchIn(this) ||
+    RANGE_MARKER.containsMatchIn(this)
 
 /** Pure name check. [season] may be null (absolute numbering). */
 internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): Boolean {

@@ -165,6 +165,39 @@ class SearchUtilsTest {
     }
 
     @Test
+    fun `kitsu series S21E134 url resolves Kitsu episode 1025 for playback matching`() {
+        val meta = MetaDto(
+            id = "kitsu:12",
+            type = "series",
+            videos = listOf(
+                VideoDto(
+                    id = "kitsu:12:1025",
+                    season = 21,
+                    episode = 134,
+                    title = "Episode 1025 - One Piece",
+                ),
+            ),
+        )
+        val episode = buildEpisodeList(meta, MediaUrl("series", "series", "kitsu:12")).single()
+        val media = parseMediaUrl(episode.url)!!
+        val correctStream = StreamDto(
+            url = "https://example.org/one-piece-s21e134.m3u8",
+            title = "One Piece S21E134",
+        )
+        val wrongStream = StreamDto(
+            url = "https://example.org/one-piece-s21e133.m3u8",
+            title = "One Piece S21E133",
+        )
+
+        assertEquals("S21E134 - One Piece", episode.name)
+        assertEquals("series", media.type)
+        assertEquals("kitsu:12:1025", media.streamId)
+        assertEquals(ExpectedEpisode(1025, 21, 134), expectedEpisode(media))
+        assertTrue(correctStream.matchesExpectedEpisodeOrUnlabelled(expectedEpisode(media)))
+        assertFalse(wrongStream.matchesExpectedEpisodeOrUnlabelled(expectedEpisode(media)))
+    }
+
+    @Test
     fun `anime episode numbering uses provider ids without sequential positions`() {
         val media = MediaUrl("series", "anime", "kitsu:12")
         val videos = listOf(
@@ -213,7 +246,7 @@ class SearchUtilsTest {
         assertEquals(1, episodes.size)
         assertEquals(1025F, episodes.single().episode_number)
         assertTrue(episodes.single().url.contains("e:1:1025|v:kitsu:12:1025"))
-        assertEquals("One Piece", episodes.single().name)
+        assertEquals("Episode 1025 - One Piece", episodes.single().name)
     }
 
     @Test
@@ -271,7 +304,8 @@ class SearchUtilsTest {
         val target = episodes.single { it.url.contains("v:kitsu:12:1025") }
 
         assertEquals(1025F, target.episode_number)
-        assertTrue(target.url.contains("v:kitsu:12:1025"))
+        assertTrue(target.url.contains("e:21:134|v:kitsu:12:1025"))
+        assertEquals("S21E134 - One Piece", target.name)
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
         assertFalse(episodes.any { it.name.startsWith("Special") })
     }
@@ -381,6 +415,52 @@ class SearchUtilsTest {
             ),
         )
         assertFalse(pack.matchesExpectedEpisode(expected))
+    }
+
+    @Test
+    fun `HTTP streams with explicit episode mismatches are rejected and unlabelled streams remain available`() {
+        val expected = ExpectedEpisode(1025, 21, 134)
+        val matching = StreamDto(
+            url = "https://example.org/one-piece-s21e134.m3u8",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece S21E134.mkv"),
+        )
+        val wrongSeasonEpisode = StreamDto(
+            url = "https://example.org/one-piece-s21e133.m3u8",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece S21E133.mkv"),
+        )
+        val wrongSeason = StreamDto(
+            url = "https://example.org/one-piece-s20e134.m3u8",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece S20E134.mkv"),
+        )
+        val wrongAbsoluteEpisode = StreamDto(
+            url = "https://example.org/one-piece-134.m3u8",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 134.mkv"),
+        )
+        val matchingAbsoluteEpisode = StreamDto(
+            url = "https://example.org/one-piece-1025.m3u8",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece - 1025.mkv"),
+        )
+        val unlabelled = StreamDto(
+            url = "https://example.org/one-piece-stream.m3u8",
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece 1080p.mkv"),
+            streamData = StreamDto.StreamDataDto(
+                parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
+            ),
+        )
+        val noFilename = StreamDto(url = "https://example.org/stream.m3u8")
+        val conflictingLabels = matching.copy(
+            streamData = StreamDto.StreamDataDto(filename = "One Piece S21E133.mkv"),
+        )
+
+        assertTrue(matching.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertTrue(matchingAbsoluteEpisode.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertFalse(wrongSeasonEpisode.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertFalse(wrongSeason.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertFalse(conflictingLabels.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertFalse(wrongAbsoluteEpisode.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertTrue(unlabelled.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertTrue(noFilename.matchesExpectedEpisodeOrUnlabelled(expected))
+        assertEquals("https://example.org/one-piece-stream.m3u8", unlabelled.toPlayableStreamUrl())
     }
 
     @Test

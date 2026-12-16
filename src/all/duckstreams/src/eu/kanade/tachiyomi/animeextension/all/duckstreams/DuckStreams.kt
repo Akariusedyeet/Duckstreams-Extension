@@ -366,15 +366,21 @@ abstract class DuckStreams :
         val requestId = media.streamId
         val expected = expectedEpisode(media)
         var httpCount = 0
+        var httpMismatchDropped = 0
         var p2pKept = 0
         var p2pDropped = 0
         val candidates = streams.mapNotNull { stream ->
             val candidate = stream.toCandidate(addon.manifest.name, expected, media.type == "movie")
             if (candidate == null) {
                 null
-            } else if (!candidate.isTorrent) {
+            } else if (!candidate.isTorrent &&
+                (media.type == "movie" || stream.matchesExpectedEpisodeOrUnlabelled(expected))
+            ) {
                 httpCount++
                 candidate
+            } else if (!candidate.isTorrent) {
+                httpMismatchDropped++
+                null
             } else if (candidate.episodeMatch || preferences.showUnverifiedTorrents) {
                 p2pKept++
                 candidate
@@ -404,12 +410,16 @@ abstract class DuckStreams :
             Log.d(
                 "DuckStreams",
                 "episode=${episode.episode_number} streamId=$requestId raw=${streams.size} http=$httpCount " +
-                    "p2p-kept=$p2pKept p2p-dropped-filename-mismatch=$p2pDropped final=${unique.size}",
+                    "http-dropped-filename-mismatch=$httpMismatchDropped p2p-kept=$p2pKept " +
+                    "p2p-dropped-filename-mismatch=$p2pDropped final=${unique.size}",
             )
         }
 
         if (unique.isEmpty()) {
-            throw IllegalStateException("No playable streams. raw=${streams.size} http=$httpCount p2p-kept=$p2pKept p2p-dropped=$p2pDropped")
+            throw IllegalStateException(
+                "No playable streams. raw=${streams.size} http=$httpCount http-episode-mismatch=$httpMismatchDropped " +
+                    "p2p-kept=$p2pKept p2p-dropped=$p2pDropped",
+            )
         }
 
         val subtitles = fetchSubtitles(addons, media, preferences.preferredLanguage)
@@ -417,11 +427,16 @@ abstract class DuckStreams :
             preferences.preferredLanguage,
             unique.map { it.video.preferred },
         )
-        val episodeLabel = episode.episode_number.takeIf { it % 1F == 0F }?.toInt()?.toString()
-            ?: episode.episode_number.toString()
+        val episodeLabel = if (media.season != null && media.episode != null) {
+            "S${media.season.toString().padStart(2, '0')}E${media.episode.toString().padStart(2, '0')}"
+        } else {
+            episode.episode_number.takeIf { it % 1F == 0F }?.toInt()?.toString()
+                ?: episode.episode_number.toString()
+        }
+        val absoluteLabel = expected.absolute?.let { " abs=$it" }.orEmpty()
         return unique.mapIndexed { index, candidate ->
             val diagnostics = if (preferences.showStreamDiagnostics) {
-                " • v10 ep=$episodeLabel id=$requestId"
+                " • $episodeLabel$absoluteLabel id=$requestId"
             } else {
                 ""
             }

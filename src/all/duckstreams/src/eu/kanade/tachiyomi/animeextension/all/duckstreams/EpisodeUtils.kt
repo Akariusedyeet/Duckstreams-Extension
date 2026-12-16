@@ -61,8 +61,16 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
             ?.takeIf(String::isNotBlank)
             ?: "Episode $number"
 
+        val episodeName = if (!isAnime) {
+            title
+        } else if (season > 1 || episode != number) {
+            "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')} - $title"
+        } else {
+            "Episode $number - $title"
+        }
+
         SEpisode.create().apply {
-            name = title
+            name = episodeName
             url = episodeMediaUrl(media, season, episode, videoId)
             episode_number = number.toFloat()
             summary = video.overview ?: video.description
@@ -90,6 +98,8 @@ private val RANGE_MARKER = Regex(
 )
 private val HASH_OR_DIGITS = Regex("(?i)^(?:[0-9a-f]{8}|\\d+)$")
 private val SXXEYY = Regex("(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})(?!\\d)")
+private val NUMBERED_EPISODE_LABEL = Regex("(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*\\d+(?![0-9])")
+private val DASH_EPISODE_LABEL = Regex("(?<![\\w.])\\s*-\\s*0*\\d{1,4}(?![\\w])")
 
 private fun String.looksLikePackLabel(): Boolean = BATCH_MARKER.containsMatchIn(this) ||
     SEASON_ONLY.containsMatchIn(this) ||
@@ -128,15 +138,31 @@ private fun StreamDto.looksLikePack(): Boolean {
 internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolean {
     val isTorrent = infoHash != null || streamData?.torrent != null
     if (isTorrent && looksLikePack()) return false
-    val names = listOfNotNull(
-        behaviorHints?.filename,
-        streamData?.filename,
-        streamData?.torrent?.title,
-        streamData?.folderName,
-    ).filter { it.isNotBlank() }
+    val names = episodeNames()
     if (names.isEmpty()) return !isTorrent
+    val labelledNames = names.filter { it.hasEpisodeLabel() }
+    if (labelledNames.isNotEmpty()) return labelledNames.all { filenameMatchesEpisode(it, expected) }
     return names.any { filenameMatchesEpisode(it, expected) }
 }
+
+/** Retain HTTP results when their names do not identify an episode, but reject explicit mismatches. */
+internal fun StreamDto.matchesExpectedEpisodeOrUnlabelled(expected: ExpectedEpisode): Boolean {
+    val labelledNames = episodeNames().filter { it.hasEpisodeLabel() }
+    return labelledNames.isEmpty() || labelledNames.all { filenameMatchesEpisode(it, expected) }
+}
+
+private fun StreamDto.episodeNames(): List<String> = listOfNotNull(
+    behaviorHints?.filename,
+    streamData?.filename,
+    name,
+    title,
+    streamData?.torrent?.title,
+    streamData?.folderName,
+).filter { it.isNotBlank() }
+
+private fun String.hasEpisodeLabel(): Boolean = SXXEYY.containsMatchIn(this) ||
+    NUMBERED_EPISODE_LABEL.containsMatchIn(this) ||
+    DASH_EPISODE_LABEL.containsMatchIn(this)
 
 internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Boolean {
     if (name.looksLikePackLabel()) return false

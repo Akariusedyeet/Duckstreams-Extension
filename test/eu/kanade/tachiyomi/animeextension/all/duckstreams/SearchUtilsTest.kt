@@ -602,7 +602,7 @@ class SearchUtilsTest {
     }
 
     @Test
-    fun `stream titles use nuvio style emoji layout`() {
+    fun `stream titles use minimalist layout by default`() {
         val torrentTitle = formatStreamVideoTitle(
             releaseGroup = "NC-Raws",
             indexer = "NyaaSi",
@@ -614,10 +614,9 @@ class SearchUtilsTest {
             addon = "AIOStreams",
             isTorrent = true,
         )
-
         assertEquals(
-            "🎬 1080p FHD  •  📦 1.4 GB  •  🗣️ English  •  🧲 Torrent\n" +
-                "⚡ 8.5 Mbps  •  🎞️ MKV  •  🏷️ NC-Raws  •  📡 NyaaSi  •  🧩 AIOStreams",
+            "1080p FHD  ·  1.4 GB  ·  English  ·  Torrent\n" +
+                "8.5 Mbps  ·  MKV  ·  NC-Raws  ·  NyaaSi  ·  AIOStreams",
             torrentTitle,
         )
         val directTitle = formatStreamVideoTitle(
@@ -631,25 +630,39 @@ class SearchUtilsTest {
             addon = "AIOStreams",
         )
         assertEquals(
-            "🎬 720p HD  •  🗣️ Japanese  •  🌐 HTTP\n" +
-                "🎞️ MP4  •  📡 NyaaSi  •  🧩 AIOStreams",
+            "720p HD  ·  Japanese  ·  HTTP\nMP4  ·  NyaaSi  ·  AIOStreams",
             directTitle,
         )
         assertEquals(
-            "🎬 1080p FHD  •  🧲 Torrent\n📡 NyaaSi",
-            formatStreamVideoTitle(
-                releaseGroup = null,
-                indexer = "NyaaSi",
-                resolution = "1080p FHD",
-                bitrate = null,
-                size = null,
-                format = null,
-                language = null,
-                addon = "NyaaSi",
-                isTorrent = true,
-            ),
+            "1080p FHD  ·  Torrent\nNyaaSi",
+            formatStreamVideoTitle(null, "NyaaSi", "1080p FHD", null, null, null, null, "NyaaSi", isTorrent = true),
         )
-        assertEquals("🎬 Video", formatStreamVideoTitle(null, null, null, null, null, null, null, null))
+        assertEquals("Video", formatStreamVideoTitle(null, null, null, null, null, null, null, null))
+    }
+
+    @Test
+    fun `emoji stream title style remains available`() {
+        val torrentTitle = formatStreamVideoTitle(
+            releaseGroup = "NC-Raws",
+            indexer = "NyaaSi",
+            resolution = "1080p FHD",
+            bitrate = "8.5 Mbps",
+            size = "1.4 GB",
+            format = "MKV",
+            language = "English",
+            addon = "AIOStreams",
+            isTorrent = true,
+            style = StreamTitleStyle.EMOJI,
+        )
+        assertEquals(
+            "🎬 1080p FHD  •  📦 1.4 GB  •  🗣️ English  •  🧲 Torrent\n" +
+                "⚡ 8.5 Mbps  •  🎞️ MKV  •  🏷️ NC-Raws  •  📡 NyaaSi  •  🧩 AIOStreams",
+            torrentTitle,
+        )
+        assertEquals(
+            "🎬 Video",
+            formatStreamVideoTitle(null, null, null, null, null, null, null, null, style = StreamTitleStyle.EMOJI),
+        )
     }
 
     @Test

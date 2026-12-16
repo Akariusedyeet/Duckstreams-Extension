@@ -25,6 +25,7 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeSeasonUpdate
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
+import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -427,7 +428,11 @@ abstract class DuckStreams :
         val absoluteLabel = expected.absolute?.let { " abs=$it" }.orEmpty()
         return unique.mapIndexed { index, candidate ->
             val diagnostics = if (preferences.showStreamDiagnostics) {
-                "\n📊 $episodeLabel$absoluteLabel  •  id=$requestId"
+                if (preferences.titleStyle == StreamTitleStyle.EMOJI) {
+                    "\n📊 $episodeLabel$absoluteLabel  •  id=$requestId"
+                } else {
+                    "\n$episodeLabel$absoluteLabel  ·  id=$requestId"
+                }
             } else {
                 ""
             }
@@ -566,7 +571,12 @@ abstract class DuckStreams :
             language = streamLanguageLabel,
             addon = addonName.takeIf { it.isNotBlank() },
             isTorrent = isTorrent,
-        ) + if (isTorrent && !episodeMatch && preferences.showUnverifiedTorrents) "  •  ⚠️ Unverified" else ""
+            style = preferences.titleStyle,
+        ) + if (isTorrent && !episodeMatch && preferences.showUnverifiedTorrents) {
+            if (preferences.titleStyle == StreamTitleStyle.EMOJI) "  •  ⚠️ Unverified" else "  ·  Unverified"
+        } else {
+            ""
+        }
 
         val videoHeaders = try {
             behaviorHints?.proxyHeaders?.request?.toHeaders()
@@ -718,6 +728,9 @@ abstract class DuckStreams :
 
     private var SharedPreferences.preferredLanguage by preferences.delegate(PREF_LANGUAGE_KEY, "en")
 
+    private var SharedPreferences.titleStyleName by preferences.delegate(PREF_TITLE_STYLE_KEY, TITLE_STYLE_MINIMAL)
+    private val SharedPreferences.titleStyle: StreamTitleStyle
+        get() = if (titleStyleName == TITLE_STYLE_EMOJI) StreamTitleStyle.EMOJI else StreamTitleStyle.MINIMAL
     private var SharedPreferences.showStreamDiagnostics by preferences.delegate(PREF_DIAGNOSTICS_KEY, true)
 
     private var SharedPreferences.showUnverifiedTorrents by preferences.delegate(PREF_UNVERIFIED_TORRENTS_KEY, false)
@@ -769,6 +782,15 @@ abstract class DuckStreams :
             validate = { value -> value.isBlank() || LANGUAGE_TAG_REGEX.matches(value.trim()) },
             validationMessage = { "Enter a language code such as en, ja, or pt-BR." },
             allowBlank = true,
+        )
+
+        screen.addListPreference(
+            key = PREF_TITLE_STYLE_KEY,
+            default = TITLE_STYLE_MINIMAL,
+            title = "Stream title style",
+            summary = "%s",
+            entries = listOf("Minimal (iOS-style)", "Emoji"),
+            entryValues = listOf(TITLE_STYLE_MINIMAL, TITLE_STYLE_EMOJI),
         )
 
         screen.addPreference(
@@ -823,6 +845,9 @@ abstract class DuckStreams :
         private const val PREF_STREAMS_KEY = "pref_streams"
         private const val PREF_META_KEY = "pref_meta"
         private const val PREF_LANGUAGE_KEY = "pref_language"
+        private const val PREF_TITLE_STYLE_KEY = "pref_title_style"
+        private const val TITLE_STYLE_MINIMAL = "minimal"
+        private const val TITLE_STYLE_EMOJI = "emoji"
         private const val PREF_DIAGNOSTICS_KEY = "pref_stream_diagnostics"
         private const val PREF_UNVERIFIED_TORRENTS_KEY = "pref_unverified_torrents"
         private const val DEFAULT_META_MANIFEST = "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/manifest.json"

@@ -243,6 +243,11 @@ internal fun streamIndexer(stream: StreamDto): String? {
         ?: stream.streamData?.indexer?.trim()?.takeIf(String::isNotEmpty)
 }
 
+enum class StreamTitleStyle {
+    MINIMAL,
+    EMOJI,
+}
+
 internal fun formatStreamVideoTitle(
     releaseGroup: String?,
     indexer: String?,
@@ -253,35 +258,57 @@ internal fun formatStreamVideoTitle(
     language: String?,
     addon: String?,
     isTorrent: Boolean = false,
+    style: StreamTitleStyle = StreamTitleStyle.MINIMAL,
 ): String {
     val seen = mutableSetOf<String>()
-    fun part(icon: String, value: String?): String? {
+    fun raw(value: String?): String? {
         val text = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        if (!seen.add(text.lowercase(Locale.US))) return null
-        return "$icon $text"
+        return text.takeIf { seen.add(it.lowercase(Locale.US)) }
     }
 
-    // Two scannable lines: what it is first, then technical details and origin.
+    val sourceType = if (isTorrent) "Torrent" else "HTTP"
     val hasDetails = listOf(releaseGroup, indexer, resolution, bitrate, size, format, language, addon)
         .any { !it.isNullOrBlank() }
-    val primary = listOfNotNull(
-        part("🎬", resolution),
-        part("📦", size),
-        part("🗣️", language),
-        if (hasDetails) part(if (isTorrent) "🧲" else "🌐", if (isTorrent) "Torrent" else "HTTP") else null,
-    )
-    val secondary = listOfNotNull(
-        part("⚡", bitrate),
-        part("🎞️", format),
-        part("🏷️", releaseGroup),
-        part("📡", indexer),
-        part("🧩", addon),
-    )
-    return listOf(primary, secondary)
-        .map { it.joinToString("  •  ") }
-        .filter(String::isNotEmpty)
-        .joinToString("\n")
-        .ifBlank { "🎬 Video" }
+
+    // Two scannable lines: what it is first, then technical details and origin.
+    return when (style) {
+        StreamTitleStyle.MINIMAL -> {
+            // Quiet, monochrome, iOS-like: no emoji, hairline separators, plain words.
+            val primary = listOfNotNull(
+                raw(resolution),
+                raw(size),
+                raw(language),
+                if (hasDetails) raw(sourceType) else null,
+            )
+            val secondary = listOfNotNull(raw(bitrate), raw(format), raw(releaseGroup), raw(indexer), raw(addon))
+            listOf(primary, secondary)
+                .map { it.joinToString("  ·  ") }
+                .filter(String::isNotEmpty)
+                .joinToString("\n")
+                .ifBlank { "Video" }
+        }
+        StreamTitleStyle.EMOJI -> {
+            fun part(icon: String, value: String?): String? = raw(value)?.let { "$icon $it" }
+            val primary = listOfNotNull(
+                part("🎬", resolution),
+                part("📦", size),
+                part("🗣️", language),
+                if (hasDetails) part(if (isTorrent) "🧲" else "🌐", sourceType) else null,
+            )
+            val secondary = listOfNotNull(
+                part("⚡", bitrate),
+                part("🎞️", format),
+                part("🏷️", releaseGroup),
+                part("📡", indexer),
+                part("🧩", addon),
+            )
+            listOf(primary, secondary)
+                .map { it.joinToString("  •  ") }
+                .filter(String::isNotEmpty)
+                .joinToString("\n")
+                .ifBlank { "🎬 Video" }
+        }
+    }
 }
 
 internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> {

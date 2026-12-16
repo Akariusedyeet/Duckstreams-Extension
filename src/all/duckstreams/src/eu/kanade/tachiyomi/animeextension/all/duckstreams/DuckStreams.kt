@@ -160,7 +160,7 @@ abstract class DuckStreams :
                     val type = normalizeCatalogMediaType(metadataType)
                         ?: normalizeCatalogMediaType(catalog.type)
                         ?: return@mapNotNull null
-                    val id = meta.id.ifBlank { meta.imdbId.orEmpty() }
+                    val id = meta.id.ifBlank { meta.resolvedImdbId.orEmpty() }
                     if (id.isBlank()) return@mapNotNull null
 
                     SAnime.create().apply {
@@ -445,35 +445,58 @@ abstract class DuckStreams :
     }
 
     private suspend fun fetchSubtitles(addons: List<AddonDto>, media: MediaUrl, language: String): List<Track> {
+        val imdbId = resolveImdbId(media)
+        val requestIds = subtitleRequestIds(media, imdbId)
+        val subtitleAddons = buildList {
+            addAll(addons)
+            metadataSubtitleAddon(media, requestIds)?.let(::add)
+            add(openSubtitlesV3Addon)
+        }.distinctBy { it.transportUrl }
+
         val tracks = mutableListOf<Track>()
-        for (addon in addons) {
-            if (!addon.manifest.supports(AddonResource.SUBTITLES, media.type, media.streamId)) continue
+        for (addon in subtitleAddons) {
+            for (requestId in requestIds) {
+                if (!addon.manifest.supports(AddonResource.SUBTITLES, media.type, requestId)) continue
 
-            val url = addon.getTransportUrl().newBuilder()
-                .addPathSegment("subtitles")
-                .addPathSegment(media.type)
-                .addPathSegment("${media.streamId}.json")
-                .build()
+                val url = addon.getTransportUrl().newBuilder()
+                    .addPathSegment("subtitles")
+                    .addPathSegment(media.type)
+                    .addPathSegment("$requestId.json")
+                    .build()
 
-            try {
-                val subtitles = client.get(url, headers).parseAs<SubtitleResultDto>().subtitles
-                subtitles.mapNotNullTo(tracks) { subtitle ->
-                    val subtitleUrl = subtitle.url.toHttpUrlOrNull()?.takeIf {
-                        it.scheme == "https" || it.scheme == "http"
-                    } ?: return@mapNotNullTo null
-                    subtitle.lang.takeIf { it.isNotBlank() }?.let {
-                        Track(subtitleUrl.toString(), it)
-                    }
+                try {
+                    val result = client.get(url, headers).parseAs<SubtitleResultDto>()
+                    tracks += subtitleTracks(result, url)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // A subtitle addon can fail without making a playable stream unavailable.
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // A subtitle addon can fail without making a playable stream unavailable.
             }
         }
 
-        return tracks.distinctBy { it.url to it.lang.lowercase(Locale.US) }
-            .sortedBy { if (it.lang.matchesLanguage(language)) 0 else 1 }
+        return finalizeSubtitleTracks(tracks, language)
+    }
+
+    private suspend fun resolveImdbId(media: MediaUrl): String? {
+        normalizeImdbId(media.baseId)?.let { return it }
+        normalizeImdbId(media.videoId)?.let { return it }
+
+        return try {
+            val meta = getPreferredMeta(media.metadataType, media.baseId)
+            normalizeImdbId(meta?.resolvedImdbId) ?: normalizeImdbId(meta?.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun metadataSubtitleAddon(media: MediaUrl, requestIds: List<String>): AddonDto? {
+        val manifestUrl = metadataManifestUrl()
+        val manifest = getManifest(manifestUrl) ?: return null
+        if (requestIds.none { manifest.supports(AddonResource.SUBTITLES, media.type, it) }) return null
+        return AddonDto(transportUrl = manifestUrl, manifest = manifest)
     }
 
     private suspend fun fetchStreams(addon: AddonDto, media: MediaUrl): List<StreamDto> {
@@ -635,8 +658,6 @@ abstract class DuckStreams :
         else -> resolution
     }
 
-    private fun String.matchesLanguage(language: String): Boolean = languageCode(this) != null && languageCode(this) == languageCode(language)
-
     private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
         .groupBy {
             listOf(
@@ -753,7 +774,7 @@ abstract class DuckStreams :
             getSummary = {
                 if (it.isBlank()) "Not configured" else "Configured"
             },
-            dialogMessage = "One https://.../manifest.json URL per line. The first supplies streams; all are checked for subtitles.",
+            dialogMessage = "One https://.../manifest.json URL per line. The first supplies streams; all are checked for subtitles. OpenSubtitles is used as a fallback.",
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_URI or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE,

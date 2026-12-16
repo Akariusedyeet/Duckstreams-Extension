@@ -50,7 +50,7 @@ Use the raw `index.min.json` URL on the `repo` branch—not a GitHub HTML page, 
 
 Paste your own Duck Streams / AIOStreams `manifest.json` URL into **Duck Streams manifest URL**. `https://` and `stremio://` forms are accepted. This URL can contain credentials; treat it as a secret and never paste it into issues, screenshots, or logs.
 
-The first configured add-on supplies video streams. Additional configured add-ons can be checked for subtitle resources; video streams are not merged across add-ons.
+The first configured add-on supplies video streams. Additional configured add-ons can be checked for subtitle resources; video streams are not merged across add-ons. When no configured add-on supplies subtitles, DuckStreams also looks them up through the built-in OpenSubtitles v3 add-on using the title's IMDb id (resolved from the metadata provider when needed).
 
 ### Preferred language
 
@@ -77,7 +77,7 @@ Metadata availability and completeness depend on the configured provider. A prov
 
 - The first valid configured stream add-on supplies video streams. Other configured add-ons are considered for subtitles, not stream merging.
 - Only direct `http://` and `https://` stream URLs are accepted. Magnet links, info hashes, and TorrServer streams are not supported.
-- Subtitle tracks are used only from add-ons advertising the Stremio `subtitles` resource.
+- Subtitle tracks come from add-ons advertising the Stremio `subtitles` resource, plus the built-in OpenSubtitles v3 fallback for titles with a resolvable IMDb id.
 - Stream quality/source filters are controlled by the AnymeX player UI. DuckStreams supplies stream information for the host to display.
 - A stream add-on must advertise and return compatible resources for the requested movie or series.
 - Ratings appear in extension metadata/description where the host exposes it; the host’s separate title-rating badge is not controlled by this extension.

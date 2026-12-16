@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -48,6 +49,8 @@ class ObjectToListSerializer<T : Any>(
 data class MetaDto(
     val id: String = "",
     val imdbId: String? = null,
+    @SerialName("imdb_id")
+    val imdbIdSnake: String? = null,
     val type: String = "",
     val name: String = "",
     val poster: String? = null,
@@ -130,12 +133,14 @@ data class VideoDto(
 
 @Serializable
 data class SubtitleResultDto(
-    val subtitles: List<SubtitleDto> = emptyList(),
+    val subtitles: List<SubtitleDto>? = null,
 ) {
     @Serializable
     data class SubtitleDto(
-        val url: String,
-        val lang: String,
+        val url: String? = null,
+        val lang: String? = null,
+        val language: String? = null,
+        val label: String? = null,
     )
 }
 

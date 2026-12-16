@@ -21,6 +21,9 @@ internal data class MediaUrl(
         }
 }
 
+internal val MetaDto.resolvedImdbId: String?
+    get() = imdbId?.trim()?.takeIf(String::isNotEmpty) ?: imdbIdSnake?.trim()?.takeIf(String::isNotEmpty)
+
 internal fun normalizeCatalogMediaType(type: String): String? = when (type.lowercase(Locale.US)) {
     "movie", "anime.movie" -> "movie"
     "series", "anime", "anime.series" -> "series"

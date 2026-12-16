@@ -107,6 +107,8 @@ internal fun languageCode(value: String): String? {
     return LANGUAGE_ALIASES[base] ?: base.takeIf { LANGUAGE_CODE_REGEX.matches(it) }
 }
 
+internal fun String.matchesLanguage(language: String): Boolean = languageCode(this) != null && languageCode(this) == languageCode(language)
+
 internal fun languageLabel(
     languages: List<StreamLanguage>,
     texts: List<String>,

@@ -30,6 +30,9 @@ import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -361,8 +364,9 @@ abstract class DuckStreams :
         var httpMismatchDropped = 0
         var p2pKept = 0
         var p2pDropped = 0
+        val subtitleBaseUrl = subtitleBaseDirectory(addon.getTransportUrl())
         val candidates = streams.mapNotNull { stream ->
-            val candidate = stream.toCandidate(expected, media.type == "movie")
+            val candidate = stream.toCandidate(expected, media.type == "movie", subtitleBaseUrl)
             if (candidate == null) {
                 null
             } else if (!candidate.isTorrent &&
@@ -414,9 +418,30 @@ abstract class DuckStreams :
             )
         }
 
-        val subtitles = fetchSubtitles(addons, media, preferences.preferredLanguage)
+        val imdbId = resolveImdbId(media)
+        val requestIds = subtitleRequestIds(media, imdbId)
+        val subtitleAddons = buildSubtitleAddons(addons, media, requestIds)
+        val releaseExtrasKeys = unique.asSequence()
+            .filter { it.attachedSubtitleTracks.isEmpty() }
+            .mapNotNull { it.releaseExtras }
+            .distinctBy { it.cacheKey() }
+            .take(MAX_RELEASE_SUBTITLE_CANDIDATES)
+            .toList()
+        val language = preferences.preferredLanguage
+        val (subtitles, releaseSubtitles) = coroutineScope {
+            val shared: Deferred<List<Track>> = async {
+                fetchSubtitles(subtitleAddons, media.type, requestIds, null)
+            }
+            val targeted: Map<String, Deferred<List<Track>>> = releaseExtrasKeys.associate { extras ->
+                extras.cacheKey() to async {
+                    fetchSubtitles(subtitleAddons, media.type, requestIds, extras)
+                }
+            }
+            val resolved: Map<String, List<Track>> = targeted.mapValues { (_, deferred) -> deferred.await() }
+            shared.await() to resolved
+        }
         val preferredFlags = preferredFallbackFlags(
-            preferences.preferredLanguage,
+            language,
             unique.map { it.video.preferred },
         )
         val episodeLabel = if (media.season != null && media.episode != null) {
@@ -436,33 +461,50 @@ abstract class DuckStreams :
             } else {
                 ""
             }
+            val streamSubtitles = buildList<Track> {
+                addAll(candidate.attachedSubtitleTracks)
+                candidate.releaseExtras?.let { releaseSubtitles[it.cacheKey()] }?.let { addAll(it) }
+            }
             candidate.video.copy(
                 videoTitle = candidate.video.videoTitle + diagnostics,
                 preferred = preferredFlags[index],
-                subtitleTracks = subtitles,
+                subtitleTracks = mergeSubtitleTracks(streamSubtitles, subtitles, language),
             )
         }
     }
 
-    private suspend fun fetchSubtitles(addons: List<AddonDto>, media: MediaUrl, language: String): List<Track> {
-        val imdbId = resolveImdbId(media)
-        val requestIds = subtitleRequestIds(media, imdbId)
-        val subtitleAddons = buildList {
-            addAll(addons)
-            metadataSubtitleAddon(media, requestIds)?.let(::add)
-            add(openSubtitlesV3Addon)
-        }.distinctBy { it.transportUrl }
+    private suspend fun buildSubtitleAddons(
+        addons: List<AddonDto>,
+        media: MediaUrl,
+        requestIds: List<String>,
+    ): List<AddonDto> = buildList {
+        addAll(addons)
+        metadataSubtitleAddon(media, requestIds)?.let(::add)
+        add(openSubtitlesV3Addon)
+    }.distinctBy { it.transportUrl }
 
+    private suspend fun fetchSubtitles(
+        subtitleAddons: List<AddonDto>,
+        mediaType: String,
+        requestIds: List<String>,
+        extras: ReleaseSubtitleExtras?,
+    ): List<Track> {
+        val normalizedExtras = extras?.normalizedOrNull()
         val tracks = mutableListOf<Track>()
         for (addon in subtitleAddons) {
+            if (normalizedExtras != null && addon.transportUrl == openSubtitlesV3Addon.transportUrl) {
+                // OpenSubtitles v3 ignores release extras; the shared fallback already queried it.
+                continue
+            }
             for (requestId in requestIds) {
-                if (!addon.manifest.supports(AddonResource.SUBTITLES, media.type, requestId)) continue
+                if (!addon.manifest.supports(AddonResource.SUBTITLES, mediaType, requestId)) continue
 
-                val url = addon.getTransportUrl().newBuilder()
-                    .addPathSegment("subtitles")
-                    .addPathSegment(media.type)
-                    .addPathSegment("$requestId.json")
-                    .build()
+                val url = subtitleRequestUrl(
+                    addonBaseUrl = addon.getTransportUrl(),
+                    mediaType = mediaType,
+                    requestId = requestId,
+                    extras = normalizedExtras,
+                )
 
                 try {
                     val result = client.get(url, headers).parseAs<SubtitleResultDto>()
@@ -475,7 +517,7 @@ abstract class DuckStreams :
             }
         }
 
-        return finalizeSubtitleTracks(tracks, language)
+        return tracks
     }
 
     private suspend fun resolveImdbId(media: MediaUrl): String? {
@@ -537,6 +579,7 @@ abstract class DuckStreams :
     private fun StreamDto.toCandidate(
         expected: ExpectedEpisode,
         isMovie: Boolean,
+        subtitleBaseUrl: HttpUrl,
     ): StreamCandidate? {
         val videoUrl = toPlayableStreamUrl() ?: return null
         val isTorrent = !videoUrl.startsWith("http://", ignoreCase = true) &&
@@ -622,6 +665,8 @@ abstract class DuckStreams :
             episodeMatch = episodeMatch,
             fileIdx = streamData?.torrent?.fileIdx ?: fileIdx,
             languageKey = detectedLanguages.joinToString(",") { it.code },
+            attachedSubtitleTracks = subtitleTracks(subtitles, subtitleBaseUrl),
+            releaseExtras = releaseSubtitleExtras(),
         )
     }
 
@@ -672,7 +717,9 @@ abstract class DuckStreams :
         .map { duplicates ->
             duplicates.maxWithOrNull(
                 compareBy<StreamCandidate> { it.bitrateMbps ?: 0.0 }
-                    .thenBy { it.sizeBytes ?: 0L },
+                    .thenBy { it.sizeBytes ?: 0L }
+                    .thenBy { it.attachedSubtitleTracks.size }
+                    .thenBy { if (it.releaseExtras != null) 1 else 0 },
             )!!
         }
 
@@ -858,6 +905,8 @@ abstract class DuckStreams :
         val episodeMatch: Boolean,
         val fileIdx: Int?,
         val languageKey: String,
+        val attachedSubtitleTracks: List<Track>,
+        val releaseExtras: ReleaseSubtitleExtras?,
     )
 
     companion object {
@@ -873,6 +922,7 @@ abstract class DuckStreams :
         private const val LEGACY_CINEMETA_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
         private const val MAX_RESULTS = 40
         private const val MAX_STREAMS = 300
+        private const val MAX_RELEASE_SUBTITLE_CANDIDATES = 3
 
         private const val NO_MANIFEST_ERROR =
             "Could not load the stream addon manifest. Check the URL and your connection."

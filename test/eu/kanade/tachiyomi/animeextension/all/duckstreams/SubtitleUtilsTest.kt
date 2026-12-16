@@ -157,6 +157,127 @@ class SubtitleUtilsTest {
     }
 
     @Test
+    fun `stream response parser keeps attached release subtitles and release extras`() {
+        val stream = json.decodeFromString<StreamDto>(
+            """
+            {
+              "infoHash": "0123456789abcdef0123456789abcdef01234567",
+              "behaviorHints": {
+                "filename": "[SubsPlease] One Piece - 1025 (1080p) [ABCD1234].mkv",
+                "videoHash": "0123456789abcdef",
+                "videoSize": 123456789
+              },
+              "subtitles": [
+                {"id": "1", "url": "https://subs.example/en.ass", "lang": "eng", "subtitleFileName": "en.ass"},
+                {"url": "subs/ja.srt", "label": "Japanese"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val base = subtitleBaseDirectory("https://addon.example/stremio/config".toHttpUrl())
+
+        assertEquals(
+            listOf(
+                Track("https://subs.example/en.ass", "eng"),
+                Track("https://addon.example/stremio/config/subs/ja.srt", "Japanese"),
+            ),
+            subtitleTracks(stream.subtitles, base),
+        )
+        assertEquals(
+            ReleaseSubtitleExtras(
+                filename = "[SubsPlease] One Piece - 1025 (1080p) [ABCD1234].mkv",
+                videoHash = "0123456789abcdef",
+                videoSize = 123456789L,
+            ),
+            stream.releaseSubtitleExtras(),
+        )
+    }
+
+    @Test
+    fun `release subtitle extras fall back to stream data and skip season packs`() {
+        val torrentStream = StreamDto(
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            behaviorHints = StreamDto.BehaviorHintDto(videoSize = 987654321L),
+            streamData = StreamDto.StreamDataDto(
+                filename = "[SubsPlease] One Piece - 1025 (1080p).mkv",
+                torrent = StreamDto.StreamDataDto.TorrentDto(title = "One Piece - 1025.torrent"),
+            ),
+        )
+        val packStream = torrentStream.copy(
+            streamData = torrentStream.streamData?.copy(
+                filename = null,
+                parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
+            ),
+        )
+
+        assertEquals(
+            ReleaseSubtitleExtras(
+                filename = "[SubsPlease] One Piece - 1025 (1080p).mkv",
+                videoSize = 987654321L,
+            ),
+            torrentStream.releaseSubtitleExtras(),
+        )
+        assertEquals(
+            ReleaseSubtitleExtras(videoSize = 987654321L),
+            packStream.releaseSubtitleExtras(),
+        )
+    }
+
+    @Test
+    fun `subtitle request URL includes encoded release extras when available`() {
+        val base = "https://addon.example/stremio/config".toHttpUrl()
+        val extras = ReleaseSubtitleExtras(
+            filename = "[SubsPlease] One Piece - 1025 (1080p) [ABCD1234].mkv",
+            videoHash = "abc123",
+            videoSize = 123456789L,
+        )
+
+        assertEquals(
+            "https://addon.example/stremio/config/subtitles/series/kitsu:12:1025" +
+                "/filename=%5BSubsPlease%5D%20One%20Piece%20-%201025%20%281080p%29%20%5BABCD1234%5D.mkv" +
+                "&videoHash=abc123&videoSize=123456789.json",
+            subtitleRequestUrl(base, "series", "kitsu:12:1025", extras).toString(),
+        )
+        assertEquals(
+            "https://addon.example/stremio/config/subtitles/series/kitsu:12:1025.json",
+            subtitleRequestUrl(base, "series", "kitsu:12:1025").toString(),
+        )
+        assertEquals(
+            "https://addon.example/stremio/config/subtitles/movie/tt1375666/filename=Inception%202010.mkv.json",
+            subtitleRequestUrl(
+                base,
+                "movie",
+                "tt1375666",
+                ReleaseSubtitleExtras(filename = "  Inception 2010.mkv  ", videoSize = 0),
+            ).toString(),
+        )
+    }
+
+    @Test
+    fun `per stream subtitles merge before shared fallback and dedupe by URL`() {
+        val attached = Track("https://subs.example/en.ass", "eng")
+        val streamSpecific = listOf(
+            attached,
+            Track("https://subs.example/ja.ass", "jpn"),
+        )
+        val shared = listOf(
+            Track("https://subs.example/en.ass", "ENG"),
+            Track("https://subs.example/es.srt", "spa"),
+            Track("https://subs.example/fr.srt", "fre"),
+        )
+
+        assertEquals(
+            listOf(
+                attached,
+                Track("https://subs.example/ja.ass", "jpn"),
+                Track("https://subs.example/es.srt", "spa"),
+                Track("https://subs.example/fr.srt", "fre"),
+            ),
+            mergeSubtitleTracks(streamSpecific, shared, "en"),
+        )
+    }
+
+    @Test
     fun `metadata parser reads snake case and camel case IMDb ids`() {
         val snake = json.decodeFromString<MetaDto>(
             """{"id":"kitsu:42765","imdb_id":"tt12343534","type":"series","name":"JUJUTSU KAISEN"}""",

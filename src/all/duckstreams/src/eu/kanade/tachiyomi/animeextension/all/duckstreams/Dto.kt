@@ -21,9 +21,9 @@ import kotlinx.serialization.json.JsonTransformingSerializer
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.apache.commons.text.StringSubstitutor
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 @Serializable
 data class CatalogListDto(
@@ -123,13 +123,26 @@ data class VideoDto(
         summary = overview?.takeNotBlank() ?: description
         preview_url = thumbnail
         episode_number = episode?.toFloat() ?: 1F
-        date_upload = DATE_FORMAT.tryParse(released)
-    }
-
-    companion object {
-        private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
+        date_upload = parseReleaseDateMillis(released) ?: 0L
     }
 }
+
+/** Parses Stremio/TMDB release timestamps (UTC) into epoch millis. */
+internal fun parseReleaseDateMillis(raw: String?): Long? {
+    val value = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    return RELEASE_DATE_FORMATS.firstNotNullOfOrNull { pattern ->
+        SimpleDateFormat(pattern, Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+            isLenient = false
+        }.tryParse(value).takeIf { it > 0L }
+    }
+}
+
+private val RELEASE_DATE_FORMATS = listOf(
+    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+    "yyyy-MM-dd",
+)
 
 @Serializable
 data class SubtitleResultDto(
@@ -141,6 +154,9 @@ data class SubtitleResultDto(
         val lang: String? = null,
         val language: String? = null,
         val label: String? = null,
+        val subtitleFileName: String? = null,
+        val forced: Boolean? = null,
+        val hearingImpaired: Boolean? = null,
     )
 }
 
@@ -245,7 +261,7 @@ data class StreamDto(
             (streamData?.torrent?.fileIdx ?: fileIdx)?.takeIf { it >= 0 }?.let { append("&index=$it") }
             (behaviorHints?.filename ?: name ?: title)?.takeIf { it.isNotBlank() }?.let {
                 append("&dn=")
-                append(URLEncoder.encode(it, "UTF-8"))
+                append(it.urlEncode())
             }
             sources.orEmpty().forEach { source ->
                 val tracker = source.removePrefix("tracker:").removePrefix("dht:")
@@ -253,7 +269,7 @@ data class StreamDto(
                     tracker.startsWith("https://") || tracker.startsWith("ws://")
                 ) {
                     append("&tr=")
-                    append(URLEncoder.encode(tracker, "UTF-8"))
+                    append(tracker.urlEncode())
                 }
             }
         }

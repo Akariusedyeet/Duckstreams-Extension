@@ -101,6 +101,9 @@ internal fun preferredLanguageMatches(
 
 internal fun languageCode(value: String): String? {
     val base = value.trim().lowercase(Locale.ROOT)
+        .substringBefore('[')
+        .substringBefore('(')
+        .trim()
         .replace('_', '-')
         .substringBefore('-')
         .substringBefore(' ')

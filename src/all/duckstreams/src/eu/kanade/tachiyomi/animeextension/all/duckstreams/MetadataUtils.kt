@@ -63,6 +63,8 @@ internal fun episodeMediaUrl(
 
 internal fun parseMediaUrl(raw: String): MediaUrl? {
     val parts = raw.split('|')
+    // Legacy two-part URLs (`type|id` or `type|id:season:episode`) from earlier releases. Keep
+    // parsing them so saved library entries and episode URLs migrate without breaking.
     if (parts.size == 2) {
         val type = normalizeCatalogMediaType(parts[0]) ?: return null
         val match = LEGACY_EPISODE_ID.matchEntire(parts[1])

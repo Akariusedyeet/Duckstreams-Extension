@@ -74,7 +74,11 @@ internal fun episodeNumbers(videos: List<VideoDto>, isAnime: Boolean, baseId: St
     }
 }
 
-internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
+internal fun buildEpisodeList(
+    meta: MetaDto?,
+    media: MediaUrl,
+    includeSpecials: Boolean = false,
+): List<SEpisode> {
     val rawVideos = meta?.videos.orEmpty()
     val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
         rawVideos.any { ANIME_EPISODE_ID.matches(it.id) }
@@ -90,24 +94,41 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
     } else {
         rawVideos
     }
-    val regular = dropPlaceholderEpisodes(
-        mergeEpisodeVideos(videos).filter { (it.season ?: 0) != 0 },
-    )
+    val merged = mergeEpisodeVideos(videos)
+    val regular = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) != 0 })
     val numbers = episodeNumbers(regular, isAnime, media.baseId)
 
-    return regular.mapIndexedNotNull { index, video ->
+    fun episodeTitle(video: VideoDto, fallback: String): String = sequenceOf(video.title, video.name)
+        .filterNotNull()
+        .map(String::trim)
+        .firstOrNull(String::isNotEmpty)
+        ?.replaceFirst(EPISODE_TITLE_PREFIX, "")
+        ?.takeIf(String::isNotBlank)
+        ?: fallback
+
+    fun buildEpisode(
+        video: VideoDto,
+        number: Int,
+        displaySeason: Int,
+        displayEpisode: Int,
+        name: String,
+        videoId: String,
+    ): SEpisode = SEpisode.create().apply {
+        this.name = name
+        url = episodeMediaUrl(media, displaySeason, displayEpisode, videoId)
+        episode_number = number.toFloat()
+        summary = video.overview ?: video.description
+        preview_url = video.thumbnail
+        date_upload = parseReleaseDateMillis(video.released) ?: 0L
+    }
+
+    val regularEpisodes = regular.mapIndexedNotNull { index, video ->
         val number = numbers[index] ?: return@mapIndexedNotNull null
         val season = video.season ?: 0
         val episode = video.episode ?: 0
         val videoId = video.id.takeIf(String::isNotBlank)
             ?: if (isAnime) "${media.baseId}:$number" else "${media.baseId}:$season:$episode"
-        val title = sequenceOf(video.title, video.name)
-            .filterNotNull()
-            .map(String::trim)
-            .firstOrNull(String::isNotEmpty)
-            ?.replaceFirst(EPISODE_TITLE_PREFIX, "")
-            ?.takeIf(String::isNotBlank)
-            ?: "Episode $number"
+        val title = episodeTitle(video, "Episode $number")
 
         // AnymeX derives its season selector from "Season N" in the episode title. Keep that only
         // for live-action TV episodes; anime stays one continuous numbered list.
@@ -118,13 +139,32 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
             "Season $season - Episode $displayEpisode - $title"
         }
 
-        SEpisode.create().apply {
-            name = episodeName
-            url = episodeMediaUrl(media, season, episode, videoId)
-            episode_number = number.toFloat()
-            summary = video.overview ?: video.description
-            preview_url = video.thumbnail
+        buildEpisode(video, number, season, episode, episodeName, videoId)
+    }
+
+    if (!includeSpecials) return regularEpisodes
+
+    // Specials (season 0) are opt-in because metadata providers often include many OVAs/specials
+    // that would interrupt the continuous anime numbering. When enabled, list them after regular
+    // episodes with their own season-0 playback coordinates.
+    val specials = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) == 0 })
+    val nextNumber = (regularEpisodes.maxOfOrNull { it.episode_number }?.toInt() ?: 0) + 1
+    return regularEpisodes + specials.mapIndexed { index, video ->
+        val season = 0
+        val episode = video.episode?.takeIf { it > 0 } ?: (index + 1)
+        val number = nextNumber + index
+        val videoId = video.id.takeIf(String::isNotBlank) ?: "${media.baseId}:$season:$episode"
+        val title = episodeTitle(video, "Special $episode")
+        val specialName = if (isAnime) {
+            if (title == "Special $episode" || title.startsWith("Special ", ignoreCase = true)) {
+                title
+            } else {
+                "Special $episode - $title"
+            }
+        } else {
+            "Season 0 - Episode $episode - $title"
         }
+        buildEpisode(video, number, season, episode, specialName, videoId)
     }
 }
 
@@ -178,7 +218,7 @@ private fun hasNumberedEpisode(name: String, episode: Int): Boolean {
 }
 
 /** True when a torrent stream is a multi-file pack / season pack. */
-private fun StreamDto.looksLikePack(): Boolean {
+internal fun StreamDto.looksLikePack(): Boolean {
     val data = streamData
     if (data?.parsedFile?.seasonPack == true) return true
     if (data?.filename?.looksLikePackLabel() == true) return true

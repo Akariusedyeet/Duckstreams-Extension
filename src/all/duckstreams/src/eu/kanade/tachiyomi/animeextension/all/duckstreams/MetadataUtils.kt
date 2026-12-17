@@ -12,6 +12,8 @@ internal data class MediaUrl(
     val season: Int? = null,
     val episode: Int? = null,
     val videoId: String? = null,
+    /** Provider-verified series-absolute episode number, never inferred from display numbering. */
+    val absoluteEpisode: Int? = null,
 ) {
     val streamId: String
         get() = videoId?.takeIf(String::isNotBlank) ?: if (type == "series" && season != null && episode != null) {
@@ -52,6 +54,10 @@ internal fun mediaUrl(identity: MediaUrl): String = buildString {
         append("|v:")
         append(it)
     }
+    identity.absoluteEpisode?.takeIf { it > 0 }?.let {
+        append("|a:")
+        append(it)
+    }
 }
 
 internal fun episodeMediaUrl(
@@ -59,7 +65,15 @@ internal fun episodeMediaUrl(
     season: Int,
     episode: Int,
     videoId: String? = null,
-): String = mediaUrl(media.copy(season = season, episode = episode, videoId = videoId))
+    absoluteEpisode: Int? = null,
+): String = mediaUrl(
+    media.copy(
+        season = season,
+        episode = episode,
+        videoId = videoId,
+        absoluteEpisode = absoluteEpisode?.takeIf { it > 0 },
+    ),
+)
 
 internal fun parseMediaUrl(raw: String): MediaUrl? {
     val parts = raw.split('|')
@@ -80,7 +94,7 @@ internal fun parseMediaUrl(raw: String): MediaUrl? {
             )
         }
     }
-    if (parts.size !in 3..5) return null
+    if (parts.size !in 3..6) return null
 
     val type = normalizeCatalogMediaType(parts[0]) ?: return null
     val metadataType = parts[1].takeIf(String::isNotBlank) ?: return null
@@ -95,17 +109,19 @@ internal fun parseMediaUrl(raw: String): MediaUrl? {
         else -> return null
     }
     val videoId = parts.drop(coordinateIndex + 1).firstNotNullOfOrNull { VIDEO_ID_PART.matchEntire(it)?.groupValues?.get(1) }
+    val absoluteEpisode = parts.drop(coordinateIndex + 1)
+        .firstNotNullOfOrNull { ABSOLUTE_PART.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { n -> n > 0 } }
     val coordinatePart = parts[coordinateIndex]
     val seasonMatch = SEASON_PART.matchEntire(coordinatePart)
     if (seasonMatch != null) {
         val season = seasonMatch.groupValues[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
-        return MediaUrl(type, metadataType, baseId, season = season, videoId = videoId)
+        return MediaUrl(type, metadataType, baseId, season = season, videoId = videoId, absoluteEpisode = absoluteEpisode)
     }
 
     val episodeMatch = EPISODE_PART.matchEntire(coordinatePart) ?: return null
     val season = episodeMatch.groupValues[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
     val episode = episodeMatch.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
-    return MediaUrl(type, metadataType, baseId, season, episode, videoId)
+    return MediaUrl(type, metadataType, baseId, season, episode, videoId, absoluteEpisode)
 }
 
 internal fun formatImdbRating(rating: JsonElement?): String? {
@@ -128,3 +144,4 @@ private val LEGACY_EPISODE_ID = Regex("^(.+):(\\d+):(\\d+)$")
 private val SEASON_PART = Regex("s:(\\d+)")
 private val EPISODE_PART = Regex("e:(\\d+):(\\d+)")
 private val VIDEO_ID_PART = Regex("^v:(.+)$")
+private val ABSOLUTE_PART = Regex("^a:(\\d+)$")

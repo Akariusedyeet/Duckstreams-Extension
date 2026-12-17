@@ -53,6 +53,7 @@ data class MetaDto(
     val imdbIdSnake: String? = null,
     val type: String = "",
     val name: String = "",
+    val aliases: List<String>? = null,
     val poster: String? = null,
     val background: String? = null,
 

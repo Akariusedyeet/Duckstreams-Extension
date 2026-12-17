@@ -74,9 +74,10 @@ class SubtitleUtilsTest {
             videoId = "kitsu:48671:1",
         )
         assertEquals(null, absoluteAnimeEpisode(secondSeason))
-        assertEquals(13, absoluteAnimeEpisode(secondSeason, 13F))
+        // A host display offset must not be promoted to an absolute provider coordinate.
+        assertEquals(null, absoluteAnimeEpisode(secondSeason, 13F))
         assertEquals(
-            listOf("kitsu:48671:1", "tt21209876:2:1", "tt21209876:1:13"),
+            listOf("kitsu:48671:1", "tt21209876:2:1"),
             subtitleRequestIds(secondSeason, "tt21209876", 13F),
         )
     }

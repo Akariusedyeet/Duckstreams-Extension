@@ -30,6 +30,7 @@ internal data class CatalogFilters(
     val catalogQuery: String? = null,
 ) {
     fun matchesCatalog(catalog: CatalogDto): Boolean {
+        if (type != null && normalizeCatalogMediaType(catalog.type) != type) return false
         val query = catalogQuery ?: return true
         return catalog.id.contains(query, ignoreCase = true) ||
             catalog.name.orEmpty().contains(query, ignoreCase = true)

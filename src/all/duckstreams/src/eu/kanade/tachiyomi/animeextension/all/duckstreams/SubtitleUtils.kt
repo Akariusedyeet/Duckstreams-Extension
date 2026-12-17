@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ResourceDto
 import eu.kanade.tachiyomi.animesource.model.Track
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.URLEncoder
 import java.util.Locale
 
 internal const val OPEN_SUBTITLES_V3_MANIFEST = "https://opensubtitles-v3.strem.io/manifest.json"
@@ -88,20 +89,13 @@ internal data class ReleaseSubtitleExtras(
     }
 }
 
-/**
- * Season packs and batches do not identify a single video file, so sending their names as the
- * `filename` extra makes subtitle addons match the wrong release (or none at all). Keep hash/size
- * extras for those streams and only send a filename when it names one episode.
- */
 internal fun StreamDto.releaseSubtitleExtras(): ReleaseSubtitleExtras? {
     val hints = behaviorHints
-    val isSeasonPack = streamData?.parsedFile?.seasonPack == true
-    val torrentTitle = streamData?.torrent?.title?.takeUnless { isSeasonPack || it.looksLikePackLabel() }
+    val torrentTitle = streamData?.torrent?.title
+        ?.takeIf { streamData.parsedFile?.seasonPack != true }
     val filename = sequenceOf(hints?.filename, streamData?.filename, torrentTitle)
         .mapNotNull { it?.trim() }
-        .firstOrNull {
-            it.isNotEmpty() && !it.looksLikePackLabel() && (!isSeasonPack || it.hasExplicitSingleEpisode())
-        }
+        .firstOrNull(String::isNotEmpty)
 
     return ReleaseSubtitleExtras(
         filename = filename,
@@ -148,16 +142,11 @@ internal fun subtitleTracks(
     baseUrl: HttpUrl,
 ): List<Track> = subtitles.orEmpty().mapNotNull { subtitle ->
     val url = resolveSubtitleUrl(baseUrl, subtitle.url) ?: return@mapNotNull null
-    val baseLabel = sequenceOf(subtitle.lang, subtitle.language, subtitle.label)
+    val lang = sequenceOf(subtitle.lang, subtitle.language, subtitle.label)
         .mapNotNull { it?.trim() }
         .firstOrNull(String::isNotEmpty)
         ?: "Unknown"
-    val flags = buildList {
-        if (subtitle.forced == true) add("Forced")
-        if (subtitle.hearingImpaired == true) add("SDH")
-    }
-    val label = if (flags.isEmpty()) baseLabel else "$baseLabel [${flags.joinToString(", ")}]"
-    Track(url.toString(), label)
+    Track(url.toString(), lang)
 }
 
 internal fun mergeSubtitleTracks(
@@ -166,16 +155,9 @@ internal fun mergeSubtitleTracks(
     language: String,
 ): List<Track> = finalizeSubtitleTracks(perStreamTracks + fallbackTracks, language)
 
-internal fun finalizeSubtitleTracks(tracks: List<Track>, language: String): List<Track> {
-    val priority = languagePriority(language)
-    val seen = HashSet<Pair<String, String>>()
-    return tracks.filter { track ->
-        val url = track.url.trimEnd('/')
-        val languageKey = languageCode(track.lang) ?: track.lang.lowercase(Locale.ROOT)
-        seen.add(url to languageKey)
-    }.sortedBy { track -> languagePriorityRank(track.lang, priority) }
-}
+internal fun finalizeSubtitleTracks(tracks: List<Track>, language: String): List<Track> = tracks.distinctBy { it.url to it.lang.lowercase(Locale.ROOT) }
+    .sortedBy { if (it.lang.matchesLanguage(language)) 0 else 1 }
 
-private fun encodeSubtitleExtraValue(value: String): String = encodeUriValue(value)
+private fun encodeSubtitleExtraValue(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
 private val IMDB_ID_REGEX = Regex("^tt\\d+$", RegexOption.IGNORE_CASE)

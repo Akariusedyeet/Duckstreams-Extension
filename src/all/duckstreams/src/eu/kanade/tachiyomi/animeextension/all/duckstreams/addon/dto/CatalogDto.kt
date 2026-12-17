@@ -39,17 +39,10 @@ data class CatalogDto(
     val type: String = "",
     val name: String? = null,
     val extra: List<ExtraDto>? = null,
-    val lastVideos: List<LastVideoDto>? = null,
 
     @Transient
     var transportUrl: String = "",
 ) {
-    @Serializable
-    data class LastVideoDto(
-        val id: String = "",
-        val released: String? = null,
-    )
-
     @Serializable
     data class ExtraDto(
         @SerialName("name")

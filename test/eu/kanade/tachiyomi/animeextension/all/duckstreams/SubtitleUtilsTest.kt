@@ -64,21 +64,6 @@ class SubtitleUtilsTest {
         assertEquals(1017, absoluteAnimeEpisode(onePiece))
         assertEquals("tt0388629:1:1017", subtitleRequestIds(onePiece, "tt0388629").last())
         assertEquals(null, absoluteAnimeEpisode(onePiece.copy(videoId = "kitsu:45857:1", episode = 1)))
-
-        val secondSeason = MediaUrl(
-            type = "series",
-            metadataType = "anime",
-            baseId = "kitsu:46231",
-            season = 2,
-            episode = 1,
-            videoId = "kitsu:48671:1",
-        )
-        assertEquals(null, absoluteAnimeEpisode(secondSeason))
-        assertEquals(13, absoluteAnimeEpisode(secondSeason, 13F))
-        assertEquals(
-            listOf("kitsu:48671:1", "tt21209876:2:1", "tt21209876:1:13"),
-            subtitleRequestIds(secondSeason, "tt21209876", 13F),
-        )
     }
 
     @Test

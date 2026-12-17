@@ -415,18 +415,7 @@ abstract class DuckStreams :
                 episodeMedia = animeEntry
             }
         }
-        val singleSeason = meta.singleSeasonNumber()
-        val episodeOffset = if (singleSeason != null && singleSeason > 1 && meta?.isAnime() == true) {
-            priorSeasonEpisodeCount(meta.resolvedImdbId?.let { seriesMeta("series", it) }, singleSeason)
-        } else {
-            0
-        }
-        return buildEpisodeList(
-            meta = meta,
-            media = episodeMedia,
-            includeSpecials = preferences.showSpecials,
-            episodeOffset = episodeOffset,
-        ).ifEmpty {
+        return buildEpisodeList(meta, episodeMedia, includeSpecials = preferences.showSpecials).ifEmpty {
             throw IllegalStateException("No episodes found for this series.")
         }
     }
@@ -478,7 +467,7 @@ abstract class DuckStreams :
 
         val streams = fetchStreams(addon, media)
         val requestId = media.streamId
-        val expected = expectedEpisode(media, episode.episode_number)
+        val expected = expectedEpisode(media)
         val isMovie = media.type == "movie"
         val subtitleBaseUrl = subtitleBaseDirectory(addon.getTransportUrl())
         val candidates = streams.mapNotNull { stream ->
@@ -516,7 +505,7 @@ abstract class DuckStreams :
         }
 
         val imdbId = resolveImdbId(media)
-        val requestIds = subtitleRequestIds(media, imdbId, episode.episode_number)
+        val requestIds = subtitleRequestIds(media, imdbId)
         val subtitleAddons = buildSubtitleAddons(addons, media, requestIds)
         val releaseExtrasKeys = if (preferences.releaseSubtitleRequests) {
             unique.asSequence()

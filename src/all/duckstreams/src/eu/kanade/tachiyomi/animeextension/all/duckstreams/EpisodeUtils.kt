@@ -174,11 +174,11 @@ internal fun buildEpisodeList(
             ?: if (isAnime) "${media.baseId}:$number" else "${media.baseId}:$season:$episode"
         val title = episodeTitle(video, "Episode $number")
 
-        // AnymeX derives its season selector from "Season N" and matches metadata by the episode
-        // number parsed from the title. Anime uses the continuous cumulative number so multi-season
-        // metadata maps to one flat list; TV keeps its local per-season number.
+        // AnymeX derives its season selector from "Season N" in the episode title. Keep that only
+        // for live-action TV/movies; anime (including OVAs) stays one continuous numbered list with
+        // only the episode dropdown so season-based metadata is not split or mismatched.
         val episodeName = if (isAnime) {
-            "Season $season - Episode $number - $title"
+            title
         } else {
             val displayEpisode = episode.takeIf { it > 0 } ?: number
             "Season $season - Episode $displayEpisode - $title"

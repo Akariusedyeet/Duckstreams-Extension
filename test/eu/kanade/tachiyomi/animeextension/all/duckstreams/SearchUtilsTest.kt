@@ -227,6 +227,14 @@ class SearchUtilsTest {
     fun `filename matching is strict and rejects packs and ranges`() {
         assertTrue(filenameMatchesEpisode("Overgeared.S01E01", 1, 1))
         assertTrue(filenameMatchesEpisode("Overgeared - 01", 1, 1))
+        assertTrue(filenameMatchesEpisode("Show S02 - 01", 2, 1))
+        assertTrue(filenameMatchesEpisode("Show.S02.01.1080p", 2, 1))
+        assertTrue(filenameMatchesEpisode("Show 2x01", 2, 1))
+        assertTrue(filenameMatchesEpisode("Show Season 2 Episode 1", 2, 1))
+        assertTrue(filenameMatchesEpisode("Show 2nd Season - 01", 2, 1))
+        assertTrue(filenameMatchesEpisode("Show 2020-2024 - 01", 1, 1))
+        assertFalse(filenameMatchesEpisode("Show S02 - 02", 2, 1))
+        assertFalse(filenameMatchesEpisode("Show S03 - 01", 2, 1))
         assertFalse(filenameMatchesEpisode("Overgeared.S01E11", 1, 1))
         assertFalse(filenameMatchesEpisode("Overgeared [Cap.101]", 1, 1))
         assertFalse(filenameMatchesEpisode("Overgeared.S01E01-E11", 1, 1))
@@ -235,6 +243,7 @@ class SearchUtilsTest {
         assertFalse(filenameMatchesEpisode("Overgeared.S01.1080p", 1, 1))
         assertFalse(filenameMatchesEpisode("Overgeared Batch", 1, 1))
         assertFalse(filenameMatchesEpisode("Overgeared Complete", 1, 1))
+        assertFalse(filenameMatchesEpisode("Show 2020-2024", 1, 1))
     }
 
     @Test
@@ -493,6 +502,63 @@ class SearchUtilsTest {
         val firstSeason = episodes.first()
         assertTrue(firstSeason.url.contains("e:1:1|v:kitsu:11469:1"))
         assertEquals("Episode 1", firstSeason.name)
+
+        assertEquals(14F, target.episode_number)
+        val targetMedia = parseMediaUrl(target.url)!!
+        assertEquals(null, expectedEpisode(targetMedia).absolute)
+        assertEquals(ExpectedEpisode(14, 2, 1), expectedEpisode(targetMedia, target.episode_number))
+        val expectedWithHint = expectedEpisode(targetMedia, target.episode_number)
+        assertTrue(filenameMatchesEpisode("Show - 14.mkv", expectedWithHint))
+        assertTrue(filenameMatchesEpisode("Show.S02E01.mkv", expectedWithHint))
+        assertTrue(filenameMatchesEpisode("Show S02 - 01.mkv", expectedWithHint))
+        assertFalse(filenameMatchesEpisode("Show - 01.mkv", expectedWithHint))
+    }
+
+    @Test
+    fun `per season kitsu title restores season and continuous numbering`() {
+        val meta = MetaDto(
+            id = "kitsu:12268",
+            type = "series",
+            name = "My Hero Academia Season 2",
+            genres = listOf("Anime"),
+            videos = listOf(
+                VideoDto(id = "kitsu:12268:1", season = 1, episode = 1, title = "That's the Idea, Ochaco"),
+                VideoDto(id = "kitsu:12268:2", season = 1, episode = 2, title = "Roaring Sports Festival"),
+            ),
+        )
+        val media = MediaUrl("series", "anime", "kitsu:12268")
+        assertEquals(2, meta.singleSeasonNumber())
+        assertEquals(2, metadataSeasonNumber("Show 2nd Season"))
+        assertEquals(3, metadataSeasonNumber("Show 3rd Season"))
+        assertEquals(2, metadataSeasonNumber("Solo Leveling Season 2 -Arise-"))
+        assertEquals(null, metadataSeasonNumber("Show"))
+        assertEquals(
+            null,
+            meta.copy(videos = meta.videos?.map { it.copy(season = 2) }).singleSeasonNumber(),
+        )
+
+        val seriesMeta = MetaDto(
+            type = "series",
+            videos = listOf(
+                VideoDto(id = "tt5626028:1:1", season = 1, episode = 1),
+                VideoDto(id = "tt5626028:1:2", season = 1, episode = 2),
+                VideoDto(id = "tt5626028:2:1", season = 2, episode = 1),
+            ),
+        )
+        assertEquals(2, priorSeasonEpisodeCount(seriesMeta, 2))
+        assertEquals(0, priorSeasonEpisodeCount(seriesMeta, 1))
+
+        val episodes = buildEpisodeList(meta, media, episodeOffset = 13)
+        val target = episodes.first()
+        assertEquals(14F, target.episode_number)
+        assertTrue(target.url.contains("e:2:1|v:kitsu:12268:1"))
+        assertEquals("That's the Idea, Ochaco", target.name)
+        val targetMedia = parseMediaUrl(target.url)!!
+        val expected = expectedEpisode(targetMedia, target.episode_number)
+        assertEquals(ExpectedEpisode(14, 2, 1), expected)
+        assertTrue(filenameMatchesEpisode("My Hero Academia S02E01.mkv", expected))
+        assertTrue(filenameMatchesEpisode("My Hero Academia - 14.mkv", expected))
+        assertFalse(filenameMatchesEpisode("My Hero Academia - 01.mkv", expected))
     }
 
     @Test
@@ -568,13 +634,55 @@ class SearchUtilsTest {
             StreamDto(streamData = StreamDto.StreamDataDto(filename = "Overgeared.S01E01.mkv"))
                 .matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)),
         )
-        assertFalse(
+        assertTrue(
             singleFileTorrent.copy(
                 streamData = StreamDto.StreamDataDto(
                     torrent = StreamDto.StreamDataDto.TorrentDto(fileIdx = 2, title = "Overgeared.S01E01.mkv"),
                     parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
                 ),
             ).matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)),
+        )
+        assertFalse(
+            singleFileTorrent.copy(
+                fileIdx = null,
+                streamData = StreamDto.StreamDataDto(
+                    torrent = StreamDto.StreamDataDto.TorrentDto(title = "Overgeared.S01E01.mkv"),
+                    folderName = "Overgeared S01 Complete",
+                    parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
+                ),
+            ).matchesExpectedEpisode(ExpectedEpisode(null, 1, 1)),
+        )
+        val selectedFromPack = StreamDto(
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            fileIdx = 2,
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "Show.S02E01.1080p.mkv"),
+            streamData = StreamDto.StreamDataDto(
+                filename = "Show.S02E01.1080p.mkv",
+                folderName = "Show S02 Complete 1080p",
+                torrent = StreamDto.StreamDataDto.TorrentDto(fileIdx = 2, title = "Show S02 Complete 1080p"),
+                parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
+            ),
+        )
+        val secondSeasonExpected = ExpectedEpisode(13, 2, 1)
+        assertTrue(selectedFromPack.matchesExpectedEpisode(secondSeasonExpected))
+        assertTrue(selectedFromPack.matchesExpectedEpisodeOrUnlabelled(secondSeasonExpected))
+        assertTrue(
+            selectedFromPack.copy(url = "https://debrid.example/file", infoHash = null)
+                .matchesExpectedEpisode(secondSeasonExpected),
+        )
+        assertFalse(
+            selectedFromPack.copy(
+                behaviorHints = StreamDto.BehaviorHintDto(filename = "Show.S02E02.1080p.mkv"),
+                streamData = selectedFromPack.streamData?.copy(filename = "Show.S02E02.1080p.mkv"),
+            ).matchesExpectedEpisode(secondSeasonExpected),
+        )
+        assertFalse(
+            StreamDto(
+                infoHash = "0123456789abcdef0123456789abcdef01234567",
+                fileIdx = 2,
+                behaviorHints = StreamDto.BehaviorHintDto(filename = "Show S02 Complete.mkv"),
+                streamData = selectedFromPack.streamData?.copy(filename = null),
+            ).matchesExpectedEpisode(secondSeasonExpected),
         )
     }
 
@@ -596,8 +704,19 @@ class SearchUtilsTest {
         assertTrue(torrent.toPlayableStreamUrl().orEmpty().contains("&index=4"))
         assertTrue(torrent.matchesExpectedEpisode(expected))
 
-        val pack = torrent.copy(
+        val selectedFileFromSeasonPack = torrent.copy(
             streamData = StreamDto.StreamDataDto(
+                parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
+            ),
+        )
+        assertTrue(selectedFileFromSeasonPack.matchesExpectedEpisode(expected))
+
+        val pack = StreamDto(
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            fileIdx = 4,
+            behaviorHints = StreamDto.BehaviorHintDto(filename = "One Piece S02 Complete.mkv"),
+            streamData = StreamDto.StreamDataDto(
+                folderName = "One Piece S02 Complete",
                 parsedFile = StreamDto.StreamDataDto.ParsedFileDto(seasonPack = true),
             ),
         )

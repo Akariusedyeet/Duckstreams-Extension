@@ -164,14 +164,14 @@ class SearchUtilsTest {
 
         assertEquals(
             listOf(
-                "Season 1 - Episode 1 - Ryomen Sukuna",
-                "Season 1 - Episode 2 - For Myself",
-                "Season 2 - Episode 3 - Hidden Inventory",
+                "Ryomen Sukuna",
+                "For Myself",
+                "Hidden Inventory",
             ),
             episodes.map { it.name },
         )
         assertEquals(listOf(1F, 2F, 3F), episodes.map { it.episode_number })
-        assertTrue(episodes.all { it.name.startsWith("Season ") })
+        assertFalse(episodes.any { it.name.contains("Season") })
     }
 
     @Test
@@ -324,7 +324,7 @@ class SearchUtilsTest {
             title = "One Piece S21E133",
         )
 
-        assertEquals("Season 21 - Episode 1025 - One Piece", episode.name)
+        assertEquals("One Piece", episode.name)
         assertEquals("series", media.type)
         assertEquals("kitsu:12:1025", media.streamId)
         assertEquals(ExpectedEpisode(1025, 21, 134), expectedEpisode(media))
@@ -381,7 +381,7 @@ class SearchUtilsTest {
         assertEquals(1, episodes.size)
         assertEquals(1025F, episodes.single().episode_number)
         assertTrue(episodes.single().url.contains("e:1:1025|v:kitsu:12:1025"))
-        assertEquals("Season 1 - Episode 1025 - One Piece", episodes.single().name)
+        assertEquals("One Piece", episodes.single().name)
     }
 
     @Test
@@ -440,7 +440,7 @@ class SearchUtilsTest {
 
         assertEquals(1025F, target.episode_number)
         assertTrue(target.url.contains("e:21:134|v:kitsu:12:1025"))
-        assertEquals("Season 21 - Episode 1025 - One Piece", target.name)
+        assertEquals("One Piece", target.name)
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
         assertFalse(episodes.any { it.name.startsWith("Special") })
     }
@@ -464,8 +464,8 @@ class SearchUtilsTest {
 
         assertEquals(listOf(1F, 2F, 3F, 4F, 5F), episodes.map { it.episode_number })
         assertTrue(target.url.contains("e:2:2|v:tt0388629:2:2"))
-        assertEquals("Season 2 - Episode 5 - One Piece", target.name)
-        assertTrue(episodes.all { it.name.startsWith("Season ") })
+        assertEquals("One Piece", target.name)
+        assertFalse(episodes.any { it.name.contains("Season") })
         assertEquals(ExpectedEpisode(null, 2, 2), expectedEpisode(parseMediaUrl(target.url)!!))
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
     }
@@ -496,12 +496,12 @@ class SearchUtilsTest {
 
         assertEquals((1..15).map { it.toFloat() }, episodes.map { it.episode_number })
         assertTrue(target.url.contains("e:2:1|v:kitsu:12268:1"))
-        assertEquals("Season 2 - Episode 14 - That's the Idea, Ochaco", target.name)
-        assertTrue(episodes.all { it.name.startsWith("Season ") })
+        assertEquals("That's the Idea, Ochaco", target.name)
+        assertFalse(episodes.any { it.name.contains("Season") })
         assertEquals(ExpectedEpisode(null, 2, 1), expectedEpisode(parseMediaUrl(target.url)!!))
         val firstSeason = episodes.first()
         assertTrue(firstSeason.url.contains("e:1:1|v:kitsu:11469:1"))
-        assertEquals("Season 1 - Episode 1 - Episode 1", firstSeason.name)
+        assertEquals("Episode 1", firstSeason.name)
 
         assertEquals(14F, target.episode_number)
         val targetMedia = parseMediaUrl(target.url)!!
@@ -552,7 +552,7 @@ class SearchUtilsTest {
         val target = episodes.first()
         assertEquals(14F, target.episode_number)
         assertTrue(target.url.contains("e:2:1|v:kitsu:12268:1"))
-        assertEquals("Season 2 - Episode 14 - That's the Idea, Ochaco", target.name)
+        assertEquals("That's the Idea, Ochaco", target.name)
         val targetMedia = parseMediaUrl(target.url)!!
         val expected = expectedEpisode(targetMedia, target.episode_number)
         assertEquals(ExpectedEpisode(14, 2, 1), expected)

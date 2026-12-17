@@ -95,16 +95,46 @@ internal fun preferredLanguageMatches(
     languages: List<StreamLanguage>,
     preferredLanguage: String,
 ): Boolean {
-    val preferredCode = languageCode(preferredLanguage) ?: return false
-    return languages.any { it.code == preferredCode }
+    val priority = languagePriority(preferredLanguage)
+    if (priority.isEmpty()) return false
+    return languages.any { it.code in priority }
 }
 
 internal fun languageCode(value: String): String? {
     val base = value.trim().lowercase(Locale.ROOT)
+        .substringBefore('[')
+        .substringBefore('(')
+        .trim()
         .replace('_', '-')
         .substringBefore('-')
         .substringBefore(' ')
     return LANGUAGE_ALIASES[base] ?: base.takeIf { LANGUAGE_CODE_REGEX.matches(it) }
+}
+
+/** Parses a preference list such as `en, ja` into distinct language codes in priority order. */
+internal fun languagePriority(value: String): List<String> = value.split(',', ';', '|', ' ', '\t', '\n')
+    .mapNotNull { languageCode(it) }
+    .distinct()
+
+internal fun languagePriorityRank(language: String, priority: List<String>): Int {
+    if (priority.isEmpty()) return 0
+    val code = languageCode(language) ?: return priority.size
+    val index = priority.indexOf(code)
+    return if (index >= 0) index else priority.size
+}
+
+internal val LANGUAGE_TAG_REGEX = Regex("(?i)^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$")
+
+internal fun isValidLanguageTag(value: String): Boolean = value.isBlank() || LANGUAGE_TAG_REGEX.matches(value.trim())
+
+/** Accepts blank (inherit) or a comma/space separated priority list such as `en, ja, pt-BR`. */
+internal fun isValidLanguagePriorityList(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return true
+    val tokens = trimmed.split(',', ';', '|', ' ', '\t', '\n')
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+    return tokens.isNotEmpty() && tokens.all { LANGUAGE_TAG_REGEX.matches(it) }
 }
 
 internal fun String.matchesLanguage(language: String): Boolean = languageCode(this) != null && languageCode(this) == languageCode(language)

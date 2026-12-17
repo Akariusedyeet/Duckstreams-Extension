@@ -74,40 +74,105 @@ internal fun episodeNumbers(videos: List<VideoDto>, isAnime: Boolean, baseId: St
     }
 }
 
-internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
+/** Extracts a season number from a per-season metadata title such as `Show Season 2`. */
+internal fun metadataSeasonNumber(title: String?): Int? {
+    val name = title?.trim().takeUnless { it.isNullOrEmpty() } ?: return null
+    val match = METADATA_SEASON_PATTERNS.firstNotNullOfOrNull { it.find(name) } ?: return null
+    return match.groupValues[1].toIntOrNull()?.takeIf { it > 0 }
+}
+
+/**
+ * Metadata providers return separate single-season entries for some anime (for example Kitsu
+ * `Show Season 2` with all videos labelled season 1, episodes 1..25). Treat them as that season
+ * so `S02E01` releases and season-specific subtitles match.
+ */
+internal fun MetaDto?.singleSeasonNumber(): Int? {
+    val videos = this?.videos.orEmpty()
+    if (videos.isEmpty() || videos.any { (it.season ?: 1) > 1 }) return null
+    return metadataSeasonNumber(this?.name)
+}
+
+/** Episode count before [beforeSeason], used to keep continuous anime episode numbers. */
+internal fun priorSeasonEpisodeCount(meta: MetaDto?, beforeSeason: Int): Int {
+    if (meta == null || beforeSeason <= 1) return 0
+    val seasonMaxEpisode = HashMap<Int, Int>()
+    for (video in meta.videos.orEmpty()) {
+        val season = video.season ?: 1
+        if (season < 1 || season >= beforeSeason) continue
+        val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val episode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: continue
+        seasonMaxEpisode[season] = maxOf(seasonMaxEpisode[season] ?: 0, episode)
+    }
+    return seasonMaxEpisode.values.sum()
+}
+
+internal fun buildEpisodeList(
+    meta: MetaDto?,
+    media: MediaUrl,
+    includeSpecials: Boolean = false,
+    episodeOffset: Int = 0,
+): List<SEpisode> {
     val rawVideos = meta?.videos.orEmpty()
     val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
         rawVideos.any { ANIME_EPISODE_ID.matches(it.id) }
+    val singleSeason = meta.singleSeasonNumber()
     val videos = if (isAnime) {
         rawVideos.mapNotNull { video ->
             val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
                 ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-            val season = video.season ?: 1
+            val sourceSeason = video.season ?: 1
+            val season = if (singleSeason != null && sourceSeason == 1) singleSeason else sourceSeason
             val episode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: return@mapNotNull null
             if (season < 0) return@mapNotNull null
             video.copy(season = season, episode = episode)
         }
     } else {
-        rawVideos
+        rawVideos.map { video ->
+            val sourceSeason = video.season ?: 1
+            if (singleSeason != null && sourceSeason == 1) video.copy(season = singleSeason) else video
+        }
     }
-    val regular = dropPlaceholderEpisodes(
-        mergeEpisodeVideos(videos).filter { (it.season ?: 0) != 0 },
-    )
-    val numbers = episodeNumbers(regular, isAnime, media.baseId)
+    val merged = mergeEpisodeVideos(videos)
+    val regular = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) != 0 })
+    val baseNumbers = episodeNumbers(regular, isAnime, media.baseId)
+    val numbers = if (episodeOffset > 0) {
+        baseNumbers.map { it?.plus(episodeOffset) }
+    } else {
+        baseNumbers
+    }
 
-    return regular.mapIndexedNotNull { index, video ->
+    fun episodeTitle(video: VideoDto, fallback: String): String = sequenceOf(video.title, video.name)
+        .filterNotNull()
+        .map(String::trim)
+        .firstOrNull(String::isNotEmpty)
+        ?.replaceFirst(EPISODE_TITLE_PREFIX, "")
+        ?.takeIf(String::isNotBlank)
+        ?: fallback
+
+    fun buildEpisode(
+        video: VideoDto,
+        number: Int,
+        displaySeason: Int,
+        displayEpisode: Int,
+        name: String,
+        videoId: String,
+    ): SEpisode = SEpisode.create().apply {
+        this.name = name
+        url = episodeMediaUrl(media, displaySeason, displayEpisode, videoId)
+        episode_number = number.toFloat()
+        summary = video.overview ?: video.description
+        preview_url = video.thumbnail
+        date_upload = parseReleaseDateMillis(video.released) ?: 0L
+    }
+
+    val regularEpisodes = regular.mapIndexedNotNull { index, video ->
         val number = numbers[index] ?: return@mapIndexedNotNull null
         val season = video.season ?: 0
         val episode = video.episode ?: 0
         val videoId = video.id.takeIf(String::isNotBlank)
             ?: if (isAnime) "${media.baseId}:$number" else "${media.baseId}:$season:$episode"
-        val title = sequenceOf(video.title, video.name)
-            .filterNotNull()
-            .map(String::trim)
-            .firstOrNull(String::isNotEmpty)
-            ?.replaceFirst(EPISODE_TITLE_PREFIX, "")
-            ?.takeIf(String::isNotBlank)
-            ?: "Episode $number"
+        val title = episodeTitle(video, "Episode $number")
 
         // AnymeX derives its season selector from "Season N" in the episode title. Keep that only
         // for live-action TV episodes; anime stays one continuous numbered list.
@@ -118,13 +183,32 @@ internal fun buildEpisodeList(meta: MetaDto?, media: MediaUrl): List<SEpisode> {
             "Season $season - Episode $displayEpisode - $title"
         }
 
-        SEpisode.create().apply {
-            name = episodeName
-            url = episodeMediaUrl(media, season, episode, videoId)
-            episode_number = number.toFloat()
-            summary = video.overview ?: video.description
-            preview_url = video.thumbnail
+        buildEpisode(video, number, season, episode, episodeName, videoId)
+    }
+
+    if (!includeSpecials) return regularEpisodes
+
+    // Specials (season 0) are opt-in because metadata providers often include many OVAs/specials
+    // that would interrupt the continuous anime numbering. When enabled, list them after regular
+    // episodes with their own season-0 playback coordinates.
+    val specials = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) == 0 })
+    val nextNumber = (regularEpisodes.maxOfOrNull { it.episode_number }?.toInt() ?: 0) + 1
+    return regularEpisodes + specials.mapIndexed { index, video ->
+        val season = 0
+        val episode = video.episode?.takeIf { it > 0 } ?: (index + 1)
+        val number = nextNumber + index
+        val videoId = video.id.takeIf(String::isNotBlank) ?: "${media.baseId}:$season:$episode"
+        val title = episodeTitle(video, "Special $episode")
+        val specialName = if (isAnime) {
+            if (title == "Special $episode" || title.startsWith("Special ", ignoreCase = true)) {
+                title
+            } else {
+                "Special $episode - $title"
+            }
+        } else {
+            "Season 0 - Episode $episode - $title"
         }
+        buildEpisode(video, number, season, episode, specialName, videoId)
     }
 }
 
@@ -134,51 +218,73 @@ internal data class ExpectedEpisode(
     val episode: Int?,
 )
 
-internal fun expectedEpisode(media: MediaUrl): ExpectedEpisode {
+internal fun expectedEpisode(media: MediaUrl, episodeNumber: Float? = null): ExpectedEpisode {
     val match = media.videoId?.let(ANIME_EPISODE_ID::matchEntire)
     val idNumber = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
     // Per-season Kitsu/TVDB ids can equal the local episode number (e.g. kitsu:12268:1 for S2E1).
     // Treat them as absolute only when they actually differ from the local episode.
-    val absolute = idNumber?.takeIf { media.episode == null || it != media.episode }
+    val idAbsolute = idNumber?.takeIf { media.episode == null || it != media.episode }
+    // Anime metadata that restarts each season at episode 1 still gets continuous episode numbers
+    // from buildEpisodeList(). Those numbers match absolute-numbered releases (e.g. Show - 14 for
+    // S2E1). Live-action TV keeps the local episode number, so this only adds a hint when the host
+    // episode number differs from the local season/episode and the URL has no absolute anime id.
+    val episodeHint = episodeNumber
+        ?.takeIf { it.isFinite() && it > 0F && it % 1F == 0F }
+        ?.toInt()
+        ?.takeIf { it > 0 }
+    val absolute = idAbsolute ?: episodeHint?.takeIf {
+        media.type != "movie" &&
+            media.season != null && media.season > 0 &&
+            media.episode != null && media.episode > 0 &&
+            it != media.episode
+    }
     return ExpectedEpisode(absolute, media.season, media.episode ?: absolute)
 }
 
-private val BATCH_MARKER = Regex("(?i)\\b(?:batch|complete|season\\s*pack|full\\s*season)\\b")
-private val SEASON_ONLY = Regex("(?i)\\bS\\d{1,2}\\b(?![\\s._-]*E)")
-private val RANGE_MARKER = Regex(
-    "(?i)E\\d{1,4}\\s*[-~]\\s*E\\d{1,4}(?![0-9a-z])|\\b\\d{1,4}\\s*[-~]\\s*\\d{1,4}\\b",
+private val METADATA_SEASON_PATTERNS = listOf(
+    Regex("(?i)\\bseason\\s*0*(\\d{1,2})\\b"),
+    Regex("(?i)\\b0*(\\d{1,2})(?:st|nd|rd|th)\\s+season\\b"),
 )
 private val HASH_OR_DIGITS = Regex("(?i)^(?:[0-9a-f]{8}|\\d+)$")
-private val SXXEYY = Regex("(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})(?!\\d)")
-private val NUMBERED_EPISODE_LABEL = Regex("(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*\\d+(?![0-9])")
-private val DASH_EPISODE_LABEL = Regex("(?<![\\w.])\\s*-\\s*0*\\d{1,4}(?![\\w])")
-
-private fun String.looksLikePackLabel(): Boolean = BATCH_MARKER.containsMatchIn(this) ||
-    SEASON_ONLY.containsMatchIn(this) ||
-    RANGE_MARKER.containsMatchIn(this)
+private const val EPISODE_NUMBER_BOUNDARY = "(?=\\z|[^\\w]|v\\d)"
+private val SXXEYY = Regex(
+    "(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
+)
+private val X_STYLE = Regex(
+    "(?i)(?<![a-z0-9])0*(\\d{1,2})\\s*x\\s*0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
+)
+private val SEASON_EPISODE_WORDS = Regex(
+    "(?i)\\bseason\\s*0*(\\d{1,2})[\\s,._/-]*(?:episode|ep\\.?|e)\\s*0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
+)
+private val SEASON_SEPARATED_EPISODE = Regex(
+    "(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]+0*(\\d{1,3})$EPISODE_NUMBER_BOUNDARY",
+)
+private val SEASON_MARKER = Regex("(?i)(?<![a-z0-9])S0*(\\d{1,2})(?![a-z0-9])")
+private val ORDINAL_SEASON_MARKER = Regex("(?i)\\b0*(\\d{1,2})(?:st|nd|rd|th)\\s+season\\b")
+private val SEASON_WORD_MARKER = Regex("(?i)\\bseason\\s*0*(\\d{1,2})(?![a-z0-9])")
+private val NUMBERED_EPISODE_NUMBER = Regex(
+    "(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
+)
+private val DASH_EPISODE_NUMBER = Regex(
+    "(?<![\\w.])\\s*-\\s*-?0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
+)
+private val NUMBERED_EPISODE_LABEL = Regex(
+    "(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*\\d+$EPISODE_NUMBER_BOUNDARY",
+)
+private val DASH_EPISODE_LABEL = Regex("(?<![\\w.])\\s*-\\s*0*\\d{1,4}$EPISODE_NUMBER_BOUNDARY")
 
 /** Pure name check. [season] may be null (absolute numbering). */
 internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): Boolean {
-    if (name.looksLikePackLabel()) return false
-    val sxe = SXXEYY.findAll(name).toList()
-    if (sxe.isNotEmpty()) {
-        return sxe.any { match ->
-            match.groupValues[1].toIntOrNull() == season && match.groupValues[2].toIntOrNull() == episode
-        }
+    val expected = if (season == null) {
+        ExpectedEpisode(episode, null, episode)
+    } else {
+        ExpectedEpisode(null, season, episode)
     }
-    if (season != null && season > 1) return false
-    return hasNumberedEpisode(name, episode)
-}
-
-private fun hasNumberedEpisode(name: String, episode: Int): Boolean {
-    val ep = Regex("(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*$episode(?![0-9])")
-    if (ep.containsMatchIn(name)) return true
-    val dash = Regex("(?<![\\w.])\\s*-\\s*0*$episode(?![\\w])")
-    return dash.containsMatchIn(name)
+    return filenameMatchesEpisode(name, expected)
 }
 
 /** True when a torrent stream is a multi-file pack / season pack. */
-private fun StreamDto.looksLikePack(): Boolean {
+internal fun StreamDto.looksLikePack(): Boolean {
     val data = streamData
     if (data?.parsedFile?.seasonPack == true) return true
     if (data?.filename?.looksLikePackLabel() == true) return true
@@ -189,7 +295,19 @@ private fun StreamDto.looksLikePack(): Boolean {
 
 internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolean {
     val isTorrent = infoHash != null || streamData?.torrent != null
-    if (isTorrent && looksLikePack()) return false
+    if (isTorrent) {
+        val labelledSelected = selectedFileNames().filter { it.hasEpisodeLabel() }
+        if (labelledSelected.isNotEmpty()) {
+            if (labelledSelected.any { it.looksLikePackLabel() }) return false
+            // AIOStreams marks a file inside a season-pack torrent as seasonPack=true because the
+            // folder name carries the season. When the stream selects one file (fileIdx or a direct
+            // URL), its explicit episode label is authoritative and the folder/torrent title is not.
+            if (hasSelectedFileIndex() || hasPlayableHttpUrl() || !looksLikePack()) {
+                return labelledSelected.all { filenameMatchesEpisode(it, expected) }
+            }
+        }
+        if (looksLikePack()) return false
+    }
     val names = episodeNames()
     if (names.isEmpty()) return !isTorrent
     val labelledNames = names.filter { it.hasEpisodeLabel() }
@@ -203,6 +321,20 @@ internal fun StreamDto.matchesExpectedEpisodeOrUnlabelled(expected: ExpectedEpis
     return labelledNames.isEmpty() || labelledNames.all { filenameMatchesEpisode(it, expected) }
 }
 
+private fun StreamDto.selectedFileNames(): List<String> = listOfNotNull(
+    behaviorHints?.filename,
+    streamData?.filename,
+).map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .distinct()
+
+private fun StreamDto.hasSelectedFileIndex(): Boolean = (streamData?.torrent?.fileIdx ?: fileIdx)?.let { it >= 0 } == true
+
+private fun StreamDto.hasPlayableHttpUrl(): Boolean {
+    val value = url?.trim().orEmpty()
+    return value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true)
+}
+
 private fun StreamDto.episodeNames(): List<String> = listOfNotNull(
     behaviorHints?.filename,
     streamData?.filename,
@@ -212,22 +344,81 @@ private fun StreamDto.episodeNames(): List<String> = listOfNotNull(
     streamData?.folderName,
 ).filter { it.isNotBlank() }
 
-private fun String.hasEpisodeLabel(): Boolean = SXXEYY.containsMatchIn(this) ||
-    NUMBERED_EPISODE_LABEL.containsMatchIn(this) ||
-    DASH_EPISODE_LABEL.containsMatchIn(this)
+private fun String.hasEpisodeLabel(): Boolean {
+    val label = withoutReleaseYearRanges()
+    return SXXEYY.containsMatchIn(label) ||
+        X_STYLE.containsMatchIn(label) ||
+        SEASON_EPISODE_WORDS.containsMatchIn(label) ||
+        SEASON_SEPARATED_EPISODE.containsMatchIn(label) ||
+        NUMBERED_EPISODE_LABEL.containsMatchIn(label) ||
+        DASH_EPISODE_LABEL.containsMatchIn(label)
+}
 
 internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Boolean {
-    if (name.looksLikePackLabel()) return false
-    val seasonEpisodes = SXXEYY.findAll(name).toList()
+    val label = name.withoutReleaseYearRanges()
+    if (label.looksLikePackLabel()) return false
+
+    val seasonEpisodes = SXXEYY.findAll(label).toList()
     if (seasonEpisodes.isNotEmpty()) {
         return seasonEpisodes.any { match ->
             match.groupValues[1].toIntOrNull() == expected.season &&
                 match.groupValues[2].toIntOrNull() == expected.episode
         }
     }
-    if (expected.absolute?.let { hasNumberedEpisode(name, it) } == true) return true
+
+    val xEpisodes = X_STYLE.findAll(label).toList()
+    if (xEpisodes.isNotEmpty()) {
+        return xEpisodes.any { match ->
+            match.groupValues[1].toIntOrNull() == expected.season &&
+                match.groupValues[2].toIntOrNull() == expected.episode
+        }
+    }
+
+    val wordEpisodes = SEASON_EPISODE_WORDS.findAll(label).toList()
+    if (wordEpisodes.isNotEmpty()) {
+        return wordEpisodes.any { match ->
+            match.groupValues[1].toIntOrNull() == expected.season &&
+                match.groupValues[2].toIntOrNull() == expected.episode
+        }
+    }
+
+    val separatedEpisodes = SEASON_SEPARATED_EPISODE.findAll(label).toList()
+    if (separatedEpisodes.isNotEmpty()) {
+        return separatedEpisodes.any { match ->
+            match.groupValues[1].toIntOrNull() == expected.season &&
+                match.groupValues[2].toIntOrNull() == expected.episode
+        }
+    }
+
+    val seasonMarkers = buildSet {
+        SEASON_MARKER.findAll(label).forEach { match ->
+            match.groupValues[1].toIntOrNull()?.let(::add)
+        }
+        SEASON_WORD_MARKER.findAll(label).forEach { match ->
+            match.groupValues[1].toIntOrNull()?.let(::add)
+        }
+        ORDINAL_SEASON_MARKER.findAll(label).forEach { match ->
+            match.groupValues[1].toIntOrNull()?.let(::add)
+        }
+    }
+    val numbers = episodeNumbersIn(label)
+    if (expected.absolute != null && expected.absolute in numbers) return true
+    if (seasonMarkers.isNotEmpty()) {
+        if (expected.season != null && expected.season !in seasonMarkers) return false
+        return expected.episode?.let { it in numbers } == true
+    }
+
     if (expected.season != null && expected.season > 1) return false
-    return expected.episode?.let { hasNumberedEpisode(name, it) } == true
+    return expected.episode?.let { it in numbers } == true
+}
+
+private fun episodeNumbersIn(name: String): Set<Int> = buildSet {
+    NUMBERED_EPISODE_NUMBER.findAll(name).forEach { match ->
+        match.groupValues[1].toIntOrNull()?.let(::add)
+    }
+    DASH_EPISODE_NUMBER.findAll(name).forEach { match ->
+        match.groupValues[1].toIntOrNull()?.let(::add)
+    }
 }
 
 internal fun streamReleaseGroup(stream: StreamDto): String? {

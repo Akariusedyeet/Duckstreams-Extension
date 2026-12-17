@@ -3,16 +3,35 @@ package eu.kanade.tachiyomi.animeextension.all.duckstreams
 import okhttp3.HttpUrl
 import java.util.Locale
 
-internal fun catalogRequestUrl(baseUrl: HttpUrl, type: String, catalogId: String, query: String?): HttpUrl {
+internal fun catalogRequestUrl(
+    baseUrl: HttpUrl,
+    type: String,
+    catalogId: String,
+    query: String?,
+    skip: Int = 0,
+): HttpUrl {
     val builder = baseUrl.newBuilder()
         .addPathSegment("catalog")
         .addPathSegment(type)
 
     if (query.isNullOrBlank()) {
-        builder.addPathSegment("$catalogId.json")
+        if (skip > 0) {
+            builder.addPathSegment(catalogId)
+                .addPathSegment("skip=$skip.json")
+        } else {
+            builder.addPathSegment("$catalogId.json")
+        }
     } else {
+        val extras = buildString {
+            append("search=")
+            append(query.trim())
+            if (skip > 0) {
+                append("&skip=")
+                append(skip)
+            }
+        }
         builder.addPathSegment(catalogId)
-            .addPathSegment("search=${query.trim()}.json")
+            .addPathSegment("$extras.json")
     }
 
     return builder.build()

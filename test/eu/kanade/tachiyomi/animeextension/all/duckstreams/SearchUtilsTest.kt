@@ -568,12 +568,14 @@ class SearchUtilsTest {
         assertEquals(14F, target.episode_number)
         val targetMedia = parseMediaUrl(target.url)!!
         assertEquals(null, expectedEpisode(targetMedia).absolute)
-        assertEquals(ExpectedEpisode(14, 2, 1), expectedEpisode(targetMedia, target.episode_number))
-        val expectedWithHint = expectedEpisode(targetMedia, target.episode_number)
-        assertTrue(filenameMatchesEpisode("Show - 14.mkv", expectedWithHint))
-        assertTrue(filenameMatchesEpisode("Show.S02E01.mkv", expectedWithHint))
-        assertTrue(filenameMatchesEpisode("Show S02 - 01.mkv", expectedWithHint))
-        assertFalse(filenameMatchesEpisode("Show - 01.mkv", expectedWithHint))
+        assertEquals(ExpectedEpisode(null, 2, 1), expectedEpisode(targetMedia, target.episode_number))
+        val verifiedExpected = expectedEpisode(targetMedia, target.episode_number)
+        // The continuous display number is not a provider-verified absolute episode for a
+        // per-season metadata entry; only the provider's season/episode coordinates can match.
+        assertFalse(filenameMatchesEpisode("Show - 14.mkv", verifiedExpected))
+        assertTrue(filenameMatchesEpisode("Show.S02E01.mkv", verifiedExpected))
+        assertTrue(filenameMatchesEpisode("Show S02 - 01.mkv", verifiedExpected))
+        assertFalse(filenameMatchesEpisode("Show - 01.mkv", verifiedExpected))
     }
 
     @Test
@@ -617,9 +619,9 @@ class SearchUtilsTest {
         assertEquals("Episode 14 - That's the Idea, Ochaco", target.name)
         val targetMedia = parseMediaUrl(target.url)!!
         val expected = expectedEpisode(targetMedia, target.episode_number)
-        assertEquals(ExpectedEpisode(14, 2, 1), expected)
+        assertEquals(ExpectedEpisode(null, 2, 1), expected)
         assertTrue(filenameMatchesEpisode("My Hero Academia S02E01.mkv", expected))
-        assertTrue(filenameMatchesEpisode("My Hero Academia - 14.mkv", expected))
+        assertFalse(filenameMatchesEpisode("My Hero Academia - 14.mkv", expected))
         assertFalse(filenameMatchesEpisode("My Hero Academia - 01.mkv", expected))
     }
 

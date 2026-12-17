@@ -13,6 +13,7 @@ internal data class StreamCandidate(
     val isTorrent: Boolean,
     val episodeMatch: Boolean,
     val httpEpisodeAccepted: Boolean,
+    val episodeMismatch: Boolean = false,
     val fileIdx: Int?,
     val languageKey: String,
     val attachedSubtitleTracks: List<Track>,
@@ -33,6 +34,8 @@ internal data class StreamFilterStats(
     val resolutionDropped: Int = 0,
     val p2pKept: Int = 0,
     val p2pDropped: Int = 0,
+    val httpExplicitMismatchDropped: Int = 0,
+    val p2pExplicitMismatchDropped: Int = 0,
 )
 
 internal data class FilteredStreamCandidates(
@@ -55,6 +58,8 @@ internal fun filterStreamCandidates(
     var resolutionDropped = 0
     var p2pKept = 0
     var p2pDropped = 0
+    var httpExplicitMismatchDropped = 0
+    var p2pExplicitMismatchDropped = 0
     val kept = ArrayList<StreamCandidate>(candidates.size)
 
     for (candidate in candidates) {
@@ -68,15 +73,21 @@ internal fun filterStreamCandidates(
             !candidate.isTorrent && tooLowResolution -> {
                 resolutionDropped++
             }
-            !candidate.isTorrent && (options.isMovie || candidate.httpEpisodeAccepted) -> {
+            !candidate.isTorrent && (candidate.episodeMismatch || (!options.isMovie && !candidate.httpEpisodeAccepted)) -> {
+                httpMismatchDropped++
+                if (candidate.episodeMismatch) httpExplicitMismatchDropped++
+            }
+            !candidate.isTorrent -> {
                 httpCount++
                 kept += candidate
             }
-            !candidate.isTorrent -> {
-                httpMismatchDropped++
-            }
             tooLowResolution -> {
                 resolutionDropped++
+            }
+            candidate.episodeMismatch -> {
+                // Explicitly labelled wrong episodes are never eligible, even with the unverified toggle.
+                p2pDropped++
+                p2pExplicitMismatchDropped++
             }
             candidate.episodeMatch || options.showUnverifiedTorrents -> {
                 p2pKept++
@@ -97,6 +108,8 @@ internal fun filterStreamCandidates(
             resolutionDropped = resolutionDropped,
             p2pKept = p2pKept,
             p2pDropped = p2pDropped,
+            httpExplicitMismatchDropped = httpExplicitMismatchDropped,
+            p2pExplicitMismatchDropped = p2pExplicitMismatchDropped,
         ),
     )
 }

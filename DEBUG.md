@@ -39,7 +39,8 @@ Before sharing a log, search it for `manifest`, `token`, `torbox`, and your addo
 
 - Confirm the selected metadata provider returns `videos` for the series; DuckStreams does not fall back to Cinemeta.
 - Season 0 specials are retained when the provider supplies them.
-- Expected episode names look like `S01E02 - Episode Title`; specials use their provider season coordinate, for example `S00E01`.
+- AnymeX episode names are `Episode N - Episode Title` for anime and `Season N - Episode M - Episode Title` for live-action TV; anime specials use `Special N - Title` and TV specials use season 0.
+- With `Show stream diagnostics` enabled, look for `media-resolve`, `episode-map`, and `stream-map` log lines. They show the canonical media id/type, requested season/episode/absolute coordinates, and whether streams were kept or dropped as explicit mismatches or unconfirmed.
 
 ### Playback says no direct streams were found
 

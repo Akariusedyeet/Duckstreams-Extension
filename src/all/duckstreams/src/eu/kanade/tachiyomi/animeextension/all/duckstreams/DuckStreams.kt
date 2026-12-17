@@ -1,10 +1,14 @@
 package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.text.InputType
 import android.util.Log
+import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
-import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.AddonManager
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonResource
@@ -21,76 +25,105 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
+import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeSeasonUpdate
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.Headers
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
 
 @Suppress("unused")
 @keiyoushi.annotation.Source
 abstract class DuckStreams :
     AniSource(),
     ConfigurableAnimeSource {
-    override val supportsLatest = false
+    override val supportsLatest = true
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        // Be polite to addons and metadata providers: bursts of catalog/subtitle requests are
+        // capped and smoothed instead of hammering the same hosts concurrently.
+        .rateLimit(permits = 30, period = 1.seconds)
 
     private val preferences by getPreferencesLazy()
 
     // ============================== Search ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        if (page > 1) return AnimesPage(emptyList(), false)
-
-        return try {
-            AnimesPage(getPopularEntries().distinctBy { it.url }.take(MAX_RESULTS), false)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            AnimesPage(emptyList(), false)
-        }
+    override suspend fun getPopularAnime(page: Int): AnimesPage = try {
+        fetchCatalogListing(
+            page = page,
+            query = null,
+            searchableOnly = false,
+            filters = CatalogFilters(),
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        AnimesPage(emptyList(), false)
     }
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = try {
+        // Expose Latest using catalogs that advertise `lastVideos` (recently updated entries),
+        // falling back to all catalogs when a metadata addon does not publish that hint.
+        fetchCatalogListing(
+            page = page,
+            query = null,
+            searchableOnly = false,
+            filters = CatalogFilters(),
+            preferRecentCatalogs = true,
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        AnimesPage(emptyList(), false)
+    }
+
+    override fun getFilterList(): AnimeFilterList = catalogFilterList()
 
     override suspend fun getSearchAnime(
         page: Int,
         query: String,
         filters: AnimeFilterList,
     ): AnimesPage {
-        if (page > 1) {
-            return AnimesPage(emptyList(), false)
+        val parsedFilters = try {
+            parseCatalogFilters(filters)
+        } catch (_: Exception) {
+            CatalogFilters()
         }
 
         return try {
-            val entries = if (query.isBlank()) {
-                getPopularEntries()
-            } else {
-                getSearchEntries(query)
-            }
-
-            AnimesPage(
-                entries
-                    .distinctBy { it.url }
-                    .take(MAX_RESULTS),
-                false,
+            fetchCatalogListing(
+                page = page,
+                query = query.trim().takeIf(String::isNotEmpty),
+                searchableOnly = query.isNotBlank(),
+                filters = parsedFilters,
             )
         } catch (e: CancellationException) {
             throw e
@@ -99,35 +132,85 @@ abstract class DuckStreams :
         }
     }
 
+    private fun selectCatalogs(
+        manifest: ManifestDto,
+        searchableOnly: Boolean,
+        filters: CatalogFilters,
+        preferRecentCatalogs: Boolean,
+    ): List<CatalogDto> {
+        val mediaCatalogs = manifest.catalogs
+            .filter { catalog ->
+                catalog.type.isMediaType() &&
+                    (
+                        if (searchableOnly) {
+                            catalog.extra.orEmpty().any { extra -> extra.type == ExtraType.SEARCH }
+                        } else {
+                            !catalog.hasRequiredExtras()
+                        }
+                        ) &&
+                    filters.matchesCatalog(catalog)
+            }
+            .distinctBy { "${it.type.lowercase(Locale.ROOT)}:${it.id}" }
+        if (!preferRecentCatalogs) return mediaCatalogs
+        val recent = mediaCatalogs.filter { !it.lastVideos.isNullOrEmpty() }
+        return recent.ifEmpty { mediaCatalogs }
+    }
+
+    private suspend fun fetchCatalogListing(
+        page: Int,
+        query: String?,
+        searchableOnly: Boolean,
+        filters: CatalogFilters,
+        preferRecentCatalogs: Boolean = false,
+    ): AnimesPage {
+        val manifestUrl = metadataManifestUrl()
+        val resolved = getManifest(manifestUrl) ?: return AnimesPage(emptyList(), false)
+        val catalogs = selectCatalogs(resolved.manifest, searchableOnly, filters, preferRecentCatalogs)
+        if (catalogs.isEmpty()) return AnimesPage(emptyList(), false)
+
+        val paged = paginateCatalogs(
+            catalogs = catalogs,
+            page = page,
+            pageSize = PAGE_SIZE,
+            process = { rawEntries ->
+                if (query.isNullOrBlank()) {
+                    rawEntries.distinctBy { it.url }
+                } else {
+                    // Some addons advertise a search extra but ignore the query and return their popular list.
+                    val strictResults = rawEntries.filter { it.matchesQuery(query) }
+                    // Providers resolve romaji/synonym queries to localized titles
+                    // ("Boku no Hero Academia" -> "My Hero Academia"). Prefer strict matches, but keep
+                    // ranked provider results when none match word-for-word.
+                    val chosen = strictResults.ifEmpty { rawEntries }
+                    rankByQuery(chosen, query)
+                        .distinctBy { it.title.compactTitle() to (parseMediaUrl(it.url)?.type ?: "") }
+                }
+            },
+            fetchChunk = { catalog, skip ->
+                fetchCatalogPage(resolved.manifest, resolved.baseUrl, catalog, query, skip, filters)
+            },
+        )
+        return AnimesPage(paged.entries, paged.hasMore)
+    }
+
     private suspend fun getPopularEntries(): List<SAnime> {
         val manifestUrl = metadataManifestUrl()
-        val catalogs = getManifest(manifestUrl)
-            ?.catalogs
-            .orEmpty()
-            .filter { it.type.isMediaType() && !it.hasRequiredExtras() }
-
-        return catalogs.flatMap { fetchCatalog(manifestUrl, it, null) }
+        val resolved = getManifest(manifestUrl) ?: return emptyList()
+        val catalogs = selectCatalogs(resolved.manifest, searchableOnly = false, filters = CatalogFilters(), preferRecentCatalogs = false)
+        return catalogs.mapBounded(MAX_CONCURRENT_CATALOGS) { catalog ->
+            fetchCatalogPage(resolved.manifest, resolved.baseUrl, catalog, query = null, skip = 0, filters = CatalogFilters()).entries
+        }.flatten().distinctBy { it.url }
     }
 
     private suspend fun getSearchEntries(query: String): List<SAnime> {
         val manifestUrl = metadataManifestUrl()
-        val manifest = getManifest(manifestUrl)
-        val searchableCatalogs = manifest
-            ?.catalogs
-            .orEmpty()
-            .filter {
-                it.type.isMediaType() && it.extra.orEmpty().any { extra -> extra.type == ExtraType.SEARCH }
-            }
-            .distinctBy { "${it.type.lowercase(Locale.US)}:${it.id}" }
-
-        // Some addons advertise a search extra but ignore the query and return their popular list.
-        val rawResults = searchableCatalogs.flatMap { fetchCatalog(manifestUrl, it, query) }
+        val resolved = getManifest(manifestUrl) ?: return emptyList()
+        val catalogs = selectCatalogs(resolved.manifest, searchableOnly = true, filters = CatalogFilters(), preferRecentCatalogs = false)
+        val rawResults = catalogs.mapBounded(MAX_CONCURRENT_CATALOGS) { catalog ->
+            fetchCatalogPage(resolved.manifest, resolved.baseUrl, catalog, query, skip = 0, filters = CatalogFilters()).entries
+        }.flatten()
         val strictResults = rawResults.filter { it.matchesQuery(query) }
-
-        // Providers resolve romaji/synonym queries to localized titles ("Boku no Hero Academia" -> "My Hero Academia").
-        // Prefer strict matches, but keep ranked provider results when none match word-for-word.
         val results = strictResults.ifEmpty { rawResults }
-
         return rankByQuery(results, query)
             .distinctBy { it.title.compactTitle() to (parseMediaUrl(it.url)?.type ?: "") }
     }
@@ -140,45 +223,69 @@ abstract class DuckStreams :
             .thenBy { if (ANIME_ID_PREFIX.containsMatchIn(parseMediaUrl(it.url)?.baseId.orEmpty())) 0 else 1 },
     )
 
-    private suspend fun fetchCatalog(
-        manifestUrl: String,
+    private suspend fun fetchCatalogPage(
+        manifest: ManifestDto,
+        base: HttpUrl,
         catalog: CatalogDto,
         query: String?,
-    ): List<SAnime> {
-        val manifest = getManifest(manifestUrl) ?: return emptyList()
+        skip: Int,
+        filters: CatalogFilters,
+    ): CatalogChunk<SAnime> {
+        if (!filters.matchesCatalog(catalog)) return CatalogChunk(emptyList(), emptyList(), 0, false)
         if (manifest.types.none { it.equals(catalog.type, ignoreCase = true) }) {
-            return emptyList()
+            return CatalogChunk(emptyList(), emptyList(), 0, false)
         }
 
-        val base = manifestBaseUrl(manifestUrl) ?: return emptyList()
-        val url = catalogRequestUrl(base, catalog.type, catalog.id, query)
-
+        val url = catalogRequestUrl(base, catalog.type, catalog.id, query, skip)
         return try {
-            client.get(url, headers)
-                .parseAs<CatalogListDto>()
-                .metas
-                .orEmpty()
-                .mapNotNull { meta ->
-                    val metadataType = meta.type.ifBlank { catalog.type }
-                    val type = normalizeCatalogMediaType(metadataType)
-                        ?: normalizeCatalogMediaType(catalog.type)
-                        ?: return@mapNotNull null
-                    val id = meta.id.ifBlank { meta.resolvedImdbId.orEmpty() }
-                    if (id.isBlank()) return@mapNotNull null
-
-                    SAnime.create().apply {
-                        title = meta.name.ifBlank { id }
-                        this.url = mediaUrl(MediaUrl(type, metadataType, id))
-                        thumbnail_url = meta.poster
-                        description = metadataDescription(meta.description, meta.releaseInfo, meta.imdbRating)
-                        fetch_type = FetchType.Episodes
-                    }
-                }
+            val dto = getCatalogResult(url)
+            val metas = dto.metas.orEmpty()
+            val entries = metas.mapNotNull { meta ->
+                if (!filters.matchesMeta(meta, catalog)) return@mapNotNull null
+                meta.toCatalogAnime(catalog)
+            }
+            val rawKeys = metas.map { meta ->
+                val mediaId = meta.id.ifBlank { meta.resolvedImdbId.orEmpty() }
+                "${meta.type.lowercase(Locale.ROOT)}:$mediaId"
+            }
+            CatalogChunk(
+                entries = entries,
+                rawKeys = rawKeys,
+                rawCount = metas.size,
+                hasMore = dto.hasMore ?: (metas.size >= PAGE_SIZE),
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            emptyList()
+            CatalogChunk(emptyList(), emptyList(), 0, false)
         }
+    }
+
+    private fun MetaDto.toCatalogAnime(catalog: CatalogDto): SAnime? {
+        val metadataType = type.ifBlank { catalog.type }
+        val normalizedType = normalizeCatalogMediaType(metadataType)
+            ?: normalizeCatalogMediaType(catalog.type)
+            ?: return null
+        val mediaId = id.ifBlank { resolvedImdbId.orEmpty() }
+        if (mediaId.isBlank()) return null
+
+        return SAnime.create().apply {
+            title = name.ifBlank { mediaId }
+            url = mediaUrl(MediaUrl(normalizedType, metadataType, mediaId))
+            thumbnail_url = poster
+            background_url = background ?: poster
+            genre = genres?.takeIf { it.isNotEmpty() }?.joinToString()
+            description = metadataDescription(description, releaseInfo, imdbRating)
+            fetch_type = FetchType.Episodes
+        }
+    }
+
+    private suspend fun getCatalogResult(url: HttpUrl): CatalogListDto {
+        val key = url.toString()
+        catalogCache.get(key)?.let { return it }
+        val result = fetchJsonString(url).parseAs<CatalogListDto>()
+        catalogCache.put(key, result)
+        return result
     }
 
     // =========================== Anime Details ===========================
@@ -258,22 +365,23 @@ abstract class DuckStreams :
     private suspend fun getPreferredMeta(type: String, id: String): MetaDto? = getMeta(metadataManifestUrl(), type, id)
 
     private suspend fun getMeta(manifestUrl: String, type: String, id: String): MetaDto? {
-        val manifest = getManifest(manifestUrl) ?: return null
-        if (!manifest.supports(AddonResource.META, type, id)) {
+        val resolved = getManifest(manifestUrl) ?: return null
+        if (!resolved.manifest.supports(AddonResource.META, type, id)) {
             return null
         }
 
-        val base = manifestBaseUrl(manifestUrl) ?: return null
-        val url = base.newBuilder()
+        val url = resolved.baseUrl.newBuilder()
             .addPathSegment("meta")
             .addPathSegment(type)
             .addPathSegment("$id.json")
             .build()
+        val key = url.toString()
+        metaCache.get(key)?.let { return it }
 
         return try {
-            client.get(url, headers)
-                .parseAs<MetaResultDto>()
-                .meta
+            val meta = fetchJsonString(url).parseAs<MetaResultDto>().meta
+            if (meta != null) metaCache.put(key, meta)
+            meta
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -307,7 +415,18 @@ abstract class DuckStreams :
                 episodeMedia = animeEntry
             }
         }
-        return buildEpisodeList(meta, episodeMedia).ifEmpty {
+        val singleSeason = meta.singleSeasonNumber()
+        val episodeOffset = if (singleSeason != null && singleSeason > 1 && meta?.isAnime() == true) {
+            priorSeasonEpisodeCount(meta.resolvedImdbId?.let { seriesMeta("series", it) }, singleSeason)
+        } else {
+            0
+        }
+        return buildEpisodeList(
+            meta = meta,
+            media = episodeMedia,
+            includeSpecials = preferences.showSpecials,
+            episodeOffset = episodeOffset,
+        ).ifEmpty {
             throw IllegalStateException("No episodes found for this series.")
         }
     }
@@ -359,75 +478,59 @@ abstract class DuckStreams :
 
         val streams = fetchStreams(addon, media)
         val requestId = media.streamId
-        val expected = expectedEpisode(media)
-        var httpCount = 0
-        var httpMismatchDropped = 0
-        var p2pKept = 0
-        var p2pDropped = 0
+        val expected = expectedEpisode(media, episode.episode_number)
+        val isMovie = media.type == "movie"
         val subtitleBaseUrl = subtitleBaseDirectory(addon.getTransportUrl())
         val candidates = streams.mapNotNull { stream ->
-            val candidate = stream.toCandidate(expected, media.type == "movie", subtitleBaseUrl)
-            if (candidate == null) {
-                null
-            } else if (!candidate.isTorrent &&
-                (media.type == "movie" || stream.matchesExpectedEpisodeOrUnlabelled(expected))
-            ) {
-                httpCount++
-                candidate
-            } else if (!candidate.isTorrent) {
-                httpMismatchDropped++
-                null
-            } else if (candidate.episodeMatch || preferences.showUnverifiedTorrents) {
-                p2pKept++
-                candidate
-            } else {
-                p2pDropped++
-                null
-            }
+            stream.toCandidate(expected, isMovie, subtitleBaseUrl)
         }
-
-        val deduped = dedupe(candidates)
-        val unique = deduped
-            .sortedWith(
-                compareBy<StreamCandidate> {
-                    when {
-                        !it.isTorrent -> 0
-                        it.episodeMatch -> 1
-                        else -> 2
-                    }
-                }
-                    .thenByDescending { it.video.preferred }
-                    .thenByDescending { it.resolution }
-                    .thenByDescending { it.bitrateMbps ?: 0.0 }
-                    .thenByDescending { it.sizeBytes ?: 0L },
-            )
-            .take(MAX_STREAMS)
+        val filtered = filterStreamCandidates(
+            candidates = candidates,
+            options = StreamFilterOptions(
+                includeHttpStreams = preferences.includeHttpStreams,
+                minResolution = preferences.minResolution,
+                showUnverifiedTorrents = preferences.showUnverifiedTorrents,
+                isMovie = isMovie,
+            ),
+        )
+        val unique = selectStreamCandidates(filtered.candidates, MAX_STREAMS)
+        val stats = filtered.stats
         if (preferences.showStreamDiagnostics) {
             Log.d(
                 "DuckStreams",
-                "episode=${episode.episode_number} streamId=$requestId raw=${streams.size} http=$httpCount " +
-                    "http-dropped-filename-mismatch=$httpMismatchDropped p2p-kept=$p2pKept " +
-                    "p2p-dropped-filename-mismatch=$p2pDropped final=${unique.size}",
+                "episode=${episode.episode_number} streamId=$requestId raw=${streams.size} http=${stats.httpCount} " +
+                    "http-dropped-filename-mismatch=${stats.httpMismatchDropped} " +
+                    "http-dropped-pref=${stats.httpHiddenDropped} " +
+                    "resolution-dropped=${stats.resolutionDropped} p2p-kept=${stats.p2pKept} " +
+                    "p2p-dropped-filename-mismatch=${stats.p2pDropped} final=${unique.size}",
             )
         }
 
         if (unique.isEmpty()) {
             throw IllegalStateException(
-                "No playable streams. raw=${streams.size} http=$httpCount http-episode-mismatch=$httpMismatchDropped " +
-                    "p2p-kept=$p2pKept p2p-dropped=$p2pDropped",
+                "No playable streams. raw=${streams.size} http=${stats.httpCount} " +
+                    "http-episode-mismatch=${stats.httpMismatchDropped} " +
+                    "http-dropped-pref=${stats.httpHiddenDropped} resolution-dropped=${stats.resolutionDropped} " +
+                    "p2p-kept=${stats.p2pKept} p2p-dropped=${stats.p2pDropped}",
             )
         }
 
         val imdbId = resolveImdbId(media)
-        val requestIds = subtitleRequestIds(media, imdbId)
+        val requestIds = subtitleRequestIds(media, imdbId, episode.episode_number)
         val subtitleAddons = buildSubtitleAddons(addons, media, requestIds)
-        val releaseExtrasKeys = unique.asSequence()
-            .filter { it.attachedSubtitleTracks.isEmpty() }
-            .mapNotNull { it.releaseExtras }
-            .distinctBy { it.cacheKey() }
-            .take(MAX_RELEASE_SUBTITLE_CANDIDATES)
-            .toList()
-        val language = preferences.preferredLanguage
+        val releaseExtrasKeys = if (preferences.releaseSubtitleRequests) {
+            unique.asSequence()
+                .filter { it.attachedSubtitleTracks.isEmpty() }
+                .mapNotNull { it.releaseExtras }
+                .distinctBy { it.cacheKey() }
+                .take(MAX_RELEASE_SUBTITLE_CANDIDATES)
+                .toList()
+        } else {
+            emptyList()
+        }
+        val streamLanguage = preferences.preferredLanguage
+        val subtitleLanguage = preferences.preferredSubtitleLanguage.trim()
+            .takeIf(String::isNotBlank) ?: streamLanguage
         val (subtitles, releaseSubtitles) = coroutineScope {
             val shared: Deferred<List<Track>> = async {
                 fetchSubtitles(subtitleAddons, media.type, requestIds, null)
@@ -440,8 +543,17 @@ abstract class DuckStreams :
             val resolved: Map<String, List<Track>> = targeted.mapValues { (_, deferred) -> deferred.await() }
             shared.await() to resolved
         }
+        if (preferences.showStreamDiagnostics) {
+            val attachedCount = unique.sumOf { it.attachedSubtitleTracks.size }
+            val targetedCount = releaseSubtitles.values.sumOf { it.size }
+            Log.d(
+                "DuckStreams",
+                "subtitles streamId=$requestId addons=${subtitleAddons.size} attached=$attachedCount " +
+                    "targeted=$targetedCount shared=${subtitles.size} language=$subtitleLanguage",
+            )
+        }
         val preferredFlags = preferredFallbackFlags(
-            language,
+            streamLanguage,
             unique.map { it.video.preferred },
         )
         val episodeLabel = if (media.season != null && media.episode != null) {
@@ -465,10 +577,23 @@ abstract class DuckStreams :
                 addAll(candidate.attachedSubtitleTracks)
                 candidate.releaseExtras?.let { releaseSubtitles[it.cacheKey()] }?.let { addAll(it) }
             }
+            val mergedSubtitles = mergeSubtitleTracks(streamSubtitles, subtitles, subtitleLanguage)
+            val subtitleIndicator = subtitleAvailabilityLabel(
+                mergedSubtitles,
+                subtitleLanguage,
+                emoji = preferences.titleStyle == StreamTitleStyle.EMOJI,
+            )
+            val extraLabel = buildString {
+                append(diagnostics)
+                if (subtitleIndicator != null) {
+                    append('\n')
+                    append(subtitleIndicator)
+                }
+            }
             candidate.video.copy(
-                videoTitle = candidate.video.videoTitle + diagnostics,
+                videoTitle = candidate.video.videoTitle + extraLabel,
                 preferred = preferredFlags[index],
-                subtitleTracks = mergeSubtitleTracks(streamSubtitles, subtitles, language),
+                subtitleTracks = mergedSubtitles,
             )
         }
     }
@@ -480,8 +605,14 @@ abstract class DuckStreams :
     ): List<AddonDto> = buildList {
         addAll(addons)
         metadataSubtitleAddon(media, requestIds)?.let(::add)
-        add(openSubtitlesV3Addon)
+        if (preferences.externalSubtitles) add(openSubtitlesV3Addon)
     }.distinctBy { it.transportUrl }
+
+    private data class SubtitleRequest(
+        val addonBaseUrl: HttpUrl,
+        val requestId: String,
+        val providerName: String,
+    )
 
     private suspend fun fetchSubtitles(
         subtitleAddons: List<AddonDto>,
@@ -490,33 +621,58 @@ abstract class DuckStreams :
         extras: ReleaseSubtitleExtras?,
     ): List<Track> {
         val normalizedExtras = extras?.normalizedOrNull()
-        val tracks = mutableListOf<Track>()
-        for (addon in subtitleAddons) {
-            if (normalizedExtras != null && addon.transportUrl == openSubtitlesV3Addon.transportUrl) {
-                // OpenSubtitles v3 ignores release extras; the shared fallback already queried it.
-                continue
-            }
-            for (requestId in requestIds) {
-                if (!addon.manifest.supports(AddonResource.SUBTITLES, mediaType, requestId)) continue
-
-                val url = subtitleRequestUrl(
-                    addonBaseUrl = addon.getTransportUrl(),
-                    mediaType = mediaType,
-                    requestId = requestId,
-                    extras = normalizedExtras,
-                )
-
-                try {
-                    val result = client.get(url, headers).parseAs<SubtitleResultDto>()
-                    tracks += subtitleTracks(result, url)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // A subtitle addon can fail without making a playable stream unavailable.
+        val requests = buildList {
+            for (addon in subtitleAddons) {
+                if (normalizedExtras != null && addon.transportUrl == openSubtitlesV3Addon.transportUrl) {
+                    // OpenSubtitles v3 ignores release extras; the shared fallback already queried it.
+                    continue
+                }
+                val addonBaseUrl = addon.getTransportUrl()
+                for (requestId in requestIds) {
+                    if (!addon.manifest.supports(AddonResource.SUBTITLES, mediaType, requestId)) continue
+                    add(SubtitleRequest(addonBaseUrl, requestId, addon.manifest.name))
                 }
             }
         }
 
+        return requests.mapBounded(MAX_CONCURRENT_SUBTITLE_REQUESTS) { request ->
+            val url = subtitleRequestUrl(
+                addonBaseUrl = request.addonBaseUrl,
+                mediaType = mediaType,
+                requestId = request.requestId,
+                extras = normalizedExtras,
+            )
+            try {
+                getSubtitleTracksCached(url).map { it.withProvider(request.providerName) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A subtitle addon can fail without making a playable stream unavailable.
+                if (preferences.showStreamDiagnostics) {
+                    Log.w("DuckStreams", "subtitle request failed provider=${request.providerName}: ${e.message}")
+                }
+                emptyList()
+            }
+        }.flatten()
+    }
+
+    private fun Track.withProvider(provider: String): Track {
+        val name = provider.trim().takeIf(String::isNotBlank) ?: return this
+        if (lang.contains(name, ignoreCase = true)) return this
+        val label = if (lang.endsWith("]")) {
+            "${lang.dropLast(1)}, $name]"
+        } else {
+            "$lang [$name]"
+        }
+        return Track(url, label)
+    }
+
+    private suspend fun getSubtitleTracksCached(url: HttpUrl): List<Track> {
+        val key = url.toString()
+        subtitleCache.get(key)?.let { return it }
+        val result = fetchJsonString(url).parseAs<SubtitleResultDto>()
+        val tracks = subtitleTracks(result, url)
+        subtitleCache.put(key, tracks)
         return tracks
     }
 
@@ -536,9 +692,9 @@ abstract class DuckStreams :
 
     private suspend fun metadataSubtitleAddon(media: MediaUrl, requestIds: List<String>): AddonDto? {
         val manifestUrl = metadataManifestUrl()
-        val manifest = getManifest(manifestUrl) ?: return null
-        if (requestIds.none { manifest.supports(AddonResource.SUBTITLES, media.type, it) }) return null
-        return AddonDto(transportUrl = manifestUrl, manifest = manifest)
+        val resolved = getManifest(manifestUrl) ?: return null
+        if (requestIds.none { resolved.manifest.supports(AddonResource.SUBTITLES, media.type, it) }) return null
+        return AddonDto(transportUrl = resolved.manifestUrl, manifest = resolved.manifest)
     }
 
     private suspend fun fetchStreams(addon: AddonDto, media: MediaUrl): List<StreamDto> {
@@ -551,9 +707,25 @@ abstract class DuckStreams :
         val streamHeaders = headers.newBuilder()
             .set("User-Agent", "AIOStreams/DuckStreams")
             .build()
-        val response = try {
-            client.get(url, streamHeaders)
+        val key = url.toString()
+        streamCache.get(key)?.let { return it.streams }
+
+        val result: StreamResultDto = try {
+            val responseText = fetchJsonString(url, streamHeaders)
+            try {
+                responseText.parseAs<StreamResultDto>()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reason = e.message ?: e::class.simpleName ?: "unknown error"
+                throw IllegalStateException(
+                    "AIOStreams stream response parse failed for ${media.type}/${media.streamId}: $reason",
+                    e,
+                )
+            }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
             throw e
         } catch (e: Exception) {
             val reason = e.message ?: e::class.simpleName ?: "unknown error"
@@ -562,18 +734,8 @@ abstract class DuckStreams :
                 e,
             )
         }
-
-        return try {
-            response.parseAs<StreamResultDto>().streams
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val reason = e.message ?: e::class.simpleName ?: "unknown error"
-            throw IllegalStateException(
-                "AIOStreams stream response parse failed for ${media.type}/${media.streamId}: $reason",
-                e,
-            )
-        }
+        streamCache.put(key, result)
+        return result.streams
     }
 
     private fun StreamDto.toCandidate(
@@ -601,37 +763,26 @@ abstract class DuckStreams :
             .firstOrNull()
 
         val resolution = resolutionLabel?.removeSuffix("p")?.toIntOrNull() ?: 0
-        val sizeBytes = behaviorHints?.videoSize ?: SIZE_REGEX.find(streamText)?.let {
-            val value = it.groupValues[1].toDoubleOrNull() ?: return@let null
-            val multiplier = if (it.groupValues[2].equals("GB", ignoreCase = true)) {
-                1_000_000_000.0
-            } else {
-                1_000_000.0
-            }
-            (value * multiplier).toLong()
-        }
+        val sizeBytes = parseSizeBytes(streamText, behaviorHints?.videoSize)
         val durationSeconds = duration?.asText()?.let(::parseDurationSeconds)
         val calculatedBitrate = sizeBytes?.takeIf { it > 0 }?.let { size ->
             durationSeconds?.takeIf { it > 0 }?.let { duration -> size * 8.0 / duration / 1_000_000.0 }
         }
-        val bitrateMbps = calculatedBitrate ?: BITRATE_REGEX.find(streamText)?.let {
-            val value = it.groupValues[1].toDoubleOrNull() ?: return@let null
-            if (it.groupValues[2].startsWith("k", ignoreCase = true)) value / 1_000.0 else value
-        }
+        val bitrateMbps = calculatedBitrate ?: parseBitrateMbps(streamText)
         val releaseGroup = streamReleaseGroup(this)
         val indexer = streamIndexer(this)
-        val qualityLabel = resolutionLabel?.let(::toDisplayQuality)
-        val bitrateLabel = bitrateMbps?.let { String.format(Locale.US, "%.1f Mbps", it) }
-        val formatLabel = FORMAT_REGEX.find(streamText)?.groupValues?.get(1)?.uppercase(Locale.US)
+        val qualityLabel = resolutionLabel?.let(::displayQuality)
+        val bitrateLabel = bitrateMbps?.let(::formatBitrateMbps)
+        val formatLabel = FORMAT_REGEX.find(streamText)?.groupValues?.get(1)?.uppercase(Locale.ROOT)
             ?: videoUrl.toHttpUrlOrNull()?.encodedPath?.substringAfterLast('.', "")
                 ?.takeIf { it.matches(FORMAT_EXTENSION_REGEX) }
-                ?.uppercase(Locale.US)
+                ?.uppercase(Locale.ROOT)
         val videoTitle = formatStreamVideoTitle(
             releaseGroup = releaseGroup,
             indexer = indexer,
             resolution = qualityLabel,
             bitrate = bitrateLabel,
-            size = sizeBytes?.takeIf { it > 0 }?.toReadableSize(),
+            size = sizeBytes?.takeIf { it > 0 }?.let(::formatReadableSize),
             format = formatLabel,
             language = streamLanguageLabel,
             isTorrent = isTorrent,
@@ -663,6 +814,7 @@ abstract class DuckStreams :
             sizeBytes = sizeBytes,
             isTorrent = isTorrent,
             episodeMatch = episodeMatch,
+            httpEpisodeAccepted = isMovie || matchesExpectedEpisodeOrUnlabelled(expected),
             fileIdx = streamData?.torrent?.fileIdx ?: fileIdx,
             languageKey = detectedLanguages.joinToString(",") { it.code },
             attachedSubtitleTracks = subtitleTracks(subtitles, subtitleBaseUrl),
@@ -672,79 +824,11 @@ abstract class DuckStreams :
 
     private fun JsonElement.asText(): String? = (this as? JsonPrimitive)?.contentOrNull
 
-    private fun parseDurationSeconds(value: String): Double? {
-        value.toDoubleOrNull()?.takeIf { it > 0 }?.let { return it }
-
-        val parts = value.split(':').mapNotNull(String::toDoubleOrNull)
-        if (parts.size != value.count { it == ':' } + 1 || parts.size !in 2..3) return null
-        return when (parts.size) {
-            2 -> parts[0] * 60 + parts[1]
-            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
-            else -> null
-        }?.takeIf { it > 0 }
-    }
-
-    private fun detectResolutionLabel(text: String): String? = RESOLUTION_REGEX.findAll(text)
-        .map { it.groupValues[1].lowercase(Locale.US) }
-        .map {
-            when (it) {
-                "4k", "uhd" -> "2160p"
-                else -> it
-            }
-        }
-        .maxByOrNull { RESOLUTION_PRIORITY.indexOf(it) }
-
-    private fun toDisplayQuality(resolution: String): String = when (resolution) {
-        "2160p" -> "2160p UHD"
-        "1440p" -> "1440p QHD"
-        "1080p" -> "1080p FHD"
-        "720p" -> "720p HD"
-        "480p" -> "480p SD"
-        else -> resolution
-    }
-
-    private fun dedupe(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
-        .groupBy {
-            listOf(
-                it.video.videoUrl.lowercase(Locale.US),
-                it.infoHash?.lowercase(Locale.US).orEmpty(),
-                it.fileIdx?.toString().orEmpty(),
-                it.resolution.toString(),
-                it.languageKey,
-            )
-        }
-        .values
-        .map { duplicates ->
-            duplicates.maxWithOrNull(
-                compareBy<StreamCandidate> { it.bitrateMbps ?: 0.0 }
-                    .thenBy { it.sizeBytes ?: 0L }
-                    .thenBy { it.attachedSubtitleTracks.size }
-                    .thenBy { if (it.releaseExtras != null) 1 else 0 },
-            )!!
-        }
-
     // ============================= Utilities =============================
 
     private fun metadataManifestUrl(): String = normalizeManifestUrl(preferences.metaManifest)
         ?.takeUnless { it == LEGACY_CINEMETA_MANIFEST }
         ?: DEFAULT_META_MANIFEST
-
-    private fun normalizeManifestUrl(raw: String): String? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-
-        val httpsUrl = when {
-            trimmed.startsWith("stremio://", ignoreCase = true) ->
-                "https://${trimmed.substring("stremio://".length)}"
-            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-            else -> return null
-        }
-
-        val parsed = httpsUrl.toHttpUrlOrNull() ?: return null
-        if (!parsed.encodedPath.endsWith("/manifest.json")) return null
-
-        return parsed.toString()
-    }
 
     private fun manifestBaseUrl(manifestUrl: String): HttpUrl? {
         val url = manifestUrl.toHttpUrlOrNull() ?: return null
@@ -756,27 +840,72 @@ abstract class DuckStreams :
             .build()
     }
 
-    private suspend fun getManifest(manifestUrl: String): ManifestDto? {
-        manifestCache[manifestUrl]?.let { return it }
+    private suspend fun fetchJsonString(url: HttpUrl): String = fetchJsonString(url, headers)
+
+    /**
+     * Fetches a JSON body with a single retry for transient IO/5xx failures. Client errors (4xx)
+     * fail immediately. The HTTP client still applies its default caching and rate limiting.
+     */
+    private suspend fun fetchJsonString(url: HttpUrl, requestHeaders: Headers): String {
+        var lastFailure: Exception? = null
+        for (attempt in 0 until REQUEST_ATTEMPTS) {
+            try {
+                return client.get(url, requestHeaders).use { it.body.string() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+                if (!isTransientNetworkFailure(e)) throw e
+                if (attempt + 1 < REQUEST_ATTEMPTS) {
+                    delay(RETRY_BASE_DELAY_MS * (attempt + 1))
+                }
+            }
+        }
+        throw lastFailure ?: IllegalStateException("Request failed for ${url.host}")
+    }
+
+    private suspend fun getManifest(manifestUrl: String): ResolvedManifest? {
+        manifestCache.get(manifestUrl)?.let { return it }
+        val url = manifestUrl.toHttpUrlOrNull() ?: return null
+        val base = manifestBaseUrl(manifestUrl) ?: return null
 
         return try {
-            val manifest = client.get(manifestUrl, headers).parseAs<ManifestDto>()
-            manifestCache[manifestUrl] = manifest
-            manifest
+            val manifest = fetchJsonString(url).parseAs<ManifestDto>()
+            ResolvedManifest(manifestUrl, base, manifest).also { manifestCache.put(manifestUrl, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            null
+            // If the default metadata provider is unreachable, fall back to the built-in Cinemeta
+            // manifest so title details and catalogs still work instead of leaving the source blank.
+            if (manifestUrl == DEFAULT_META_MANIFEST) {
+                fetchFallbackManifest(manifestUrl)
+            } else {
+                null
+            }
         }
     }
 
-    private fun Long.toReadableSize(): String = when {
-        this >= 1_000_000_000L -> String.format(Locale.US, "%.1f GB", this / 1_000_000_000.0)
-        else -> String.format(Locale.US, "%.1f MB", this / 1_000_000.0)
+    private suspend fun fetchFallbackManifest(manifestUrl: String): ResolvedManifest? = try {
+        val fallbackUrl = LEGACY_CINEMETA_MANIFEST.toHttpUrlOrNull() ?: return null
+        val fallbackBase = manifestBaseUrl(LEGACY_CINEMETA_MANIFEST) ?: return null
+        val fallback = fetchJsonString(fallbackUrl).parseAs<ManifestDto>()
+        ResolvedManifest(LEGACY_CINEMETA_MANIFEST, fallbackBase, fallback).also {
+            // Keep the fallback short-lived so a brief AIOMetadata outage does not pin Cinemeta
+            // for the full manifest TTL; the next request after a minute retries the primary.
+            manifestCache.put(manifestUrl, it, FALLBACK_MANIFEST_CACHE_TTL_MS)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     private fun clearSessionCaches() {
         manifestCache.clear()
+        metaCache.clear()
+        catalogCache.clear()
+        streamCache.clear()
+        subtitleCache.clear()
         streamManager.invalidate()
     }
 
@@ -793,6 +922,7 @@ abstract class DuckStreams :
     )
 
     private var SharedPreferences.preferredLanguage by preferences.delegate(PREF_LANGUAGE_KEY, "en")
+    private var SharedPreferences.preferredSubtitleLanguage by preferences.delegate(PREF_SUBTITLE_LANGUAGE_KEY, "")
 
     private var SharedPreferences.titleStyleName by preferences.delegate(PREF_TITLE_STYLE_KEY, TITLE_STYLE_MINIMAL)
     private val SharedPreferences.titleStyle: StreamTitleStyle
@@ -800,8 +930,20 @@ abstract class DuckStreams :
     private var SharedPreferences.showStreamDiagnostics by preferences.delegate(PREF_DIAGNOSTICS_KEY, false)
 
     private var SharedPreferences.showUnverifiedTorrents by preferences.delegate(PREF_UNVERIFIED_TORRENTS_KEY, false)
+    private var SharedPreferences.externalSubtitles by preferences.delegate(PREF_EXTERNAL_SUBTITLES_KEY, true)
+    private var SharedPreferences.releaseSubtitleRequests by preferences.delegate(PREF_RELEASE_SUBTITLES_KEY, true)
+    private var SharedPreferences.includeHttpStreams by preferences.delegate(PREF_INCLUDE_HTTP_KEY, true)
+    private var SharedPreferences.showSpecials by preferences.delegate(PREF_SPECIALS_KEY, false)
+    private var SharedPreferences.minResolutionName by preferences.delegate(PREF_MIN_RESOLUTION_KEY, MIN_RESOLUTION_ANY)
+    private val SharedPreferences.minResolution: Int
+        get() = minResolutionName.toIntOrNull() ?: 0
 
-    private val manifestCache = mutableMapOf<String, ManifestDto>()
+    private val manifestCache = TtlCache<String, ResolvedManifest>(MANIFEST_CACHE_TTL_MS, 16)
+    private val metaCache = TtlCache<String, MetaDto>(META_CACHE_TTL_MS, 64)
+    private val catalogCache = TtlCache<String, CatalogListDto>(CATALOG_CACHE_TTL_MS, 64)
+    private val streamCache = TtlCache<String, StreamResultDto>(STREAM_CACHE_TTL_MS, 32)
+    private val subtitleCache = TtlCache<String, List<Track>>(SUBTITLE_CACHE_TTL_MS, 128)
+    private val manifestTestScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         val isValidManifestLines: (String) -> Boolean = { value ->
@@ -812,6 +954,8 @@ abstract class DuckStreams :
         val isValidManifest: (String) -> Boolean = { value ->
             value.isBlank() || normalizeManifestUrl(value) != null
         }
+        val isValidLanguage: (String) -> Boolean = { value -> isValidLanguageTag(value) }
+        val isValidSubtitleLanguages: (String) -> Boolean = { value -> isValidLanguagePriorityList(value) }
 
         screen.addEditTextPreference(
             key = PREF_STREAMS_KEY,
@@ -821,7 +965,7 @@ abstract class DuckStreams :
             getSummary = {
                 if (it.isBlank()) "Not configured" else "Configured"
             },
-            dialogMessage = "One https://.../manifest.json URL per line. The first supplies streams; all are checked for subtitles. OpenSubtitles is used as a fallback.",
+            dialogMessage = "One https://.../manifest.json URL per line. The first supplies streams; all are checked for subtitles. OpenSubtitles is used as a fallback when enabled.",
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_URI or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE,
@@ -830,9 +974,8 @@ abstract class DuckStreams :
                 "Every line must be an https://.../manifest.json URL. stremio:// is also accepted."
             },
             allowBlank = true,
-        ) {
-            clearSessionCaches()
-        }
+            onComplete = { clearSessionCaches() },
+        )
 
         screen.addEditTextPreference(
             key = PREF_LANGUAGE_KEY,
@@ -845,9 +988,27 @@ abstract class DuckStreams :
             dialogMessage = "Enter a language code (en, ja, pt-BR). Matching streams and subtitles are prioritized. " +
                 "Leave blank to disable language prioritization.",
             inputType = InputType.TYPE_CLASS_TEXT,
-            validate = { value -> value.isBlank() || LANGUAGE_TAG_REGEX.matches(value.trim()) },
+            validate = isValidLanguage,
             validationMessage = { "Enter a language code such as en, ja, or pt-BR." },
             allowBlank = true,
+            onComplete = { clearSessionCaches() },
+        )
+
+        screen.addEditTextPreference(
+            key = PREF_SUBTITLE_LANGUAGE_KEY,
+            default = "",
+            title = "Preferred subtitle language",
+            summary = "Same as stream language",
+            getSummary = { value ->
+                value.trim().takeIf { it.isNotBlank() }?.let { "Prefer subtitles in $it" } ?: "Same as stream language"
+            },
+            dialogMessage = "Optional subtitle language priority list (en, ja, pt-BR). " +
+                "Earlier languages are ordered first. Leave blank to use the stream language preference.",
+            inputType = InputType.TYPE_CLASS_TEXT,
+            validate = isValidSubtitleLanguages,
+            validationMessage = { "Enter language codes separated by commas, such as en, ja, or pt-BR." },
+            allowBlank = true,
+            onComplete = { clearSessionCaches() },
         )
 
         screen.addListPreference(
@@ -857,22 +1018,65 @@ abstract class DuckStreams :
             summary = "%s",
             entries = listOf("Minimal (iOS-style)", "Emoji"),
             entryValues = listOf(TITLE_STYLE_MINIMAL, TITLE_STYLE_EMOJI),
+            onComplete = { clearSessionCaches() },
         )
 
-        screen.addPreference(
-            SwitchPreferenceCompat(screen.context).apply {
-                key = PREF_DIAGNOSTICS_KEY
-                title = "Show stream diagnostics"
-                setDefaultValue(false)
-            },
+        screen.addSwitchPreference(
+            key = PREF_DIAGNOSTICS_KEY,
+            default = false,
+            title = "Show stream diagnostics",
+            summary = "Log stream/subtitle decisions and append episode ids to labels",
+            onComplete = { clearSessionCaches() },
         )
 
-        screen.addPreference(
-            SwitchPreferenceCompat(screen.context).apply {
-                key = PREF_UNVERIFIED_TORRENTS_KEY
-                title = "Show unverified torrents"
-                setDefaultValue(false)
-            },
+        screen.addSwitchPreference(
+            key = PREF_UNVERIFIED_TORRENTS_KEY,
+            default = false,
+            title = "Show unverified torrents",
+            summary = "Include torrents whose filename does not confirm the selected episode",
+            onComplete = { clearSessionCaches() },
+        )
+
+        screen.addSwitchPreference(
+            key = PREF_EXTERNAL_SUBTITLES_KEY,
+            default = true,
+            title = "OpenSubtitles v3 fallback",
+            summary = "Also query OpenSubtitles v3 alongside configured add-ons",
+            onComplete = { clearSessionCaches() },
+        )
+
+        screen.addSwitchPreference(
+            key = PREF_RELEASE_SUBTITLES_KEY,
+            default = true,
+            title = "Release-specific subtitle requests",
+            summary = "Send stream filename/hash/size to subtitle add-ons for closer matches",
+            onComplete = { clearSessionCaches() },
+        )
+
+        screen.addSwitchPreference(
+            key = PREF_INCLUDE_HTTP_KEY,
+            default = true,
+            title = "Show HTTP streams",
+            summary = "Include direct HTTP/debrid streams alongside torrents",
+            onComplete = { clearSessionCaches() },
+        )
+
+        screen.addListPreference(
+            key = PREF_MIN_RESOLUTION_KEY,
+            default = MIN_RESOLUTION_ANY,
+            title = "Minimum stream resolution",
+            summary = "%s",
+            entries = listOf("Any resolution", "720p and above", "1080p and above", "2160p (4K) only"),
+            entryValues = listOf(MIN_RESOLUTION_ANY, "720", "1080", "2160"),
+            onComplete = { clearSessionCaches() },
+        )
+
+        screen.addSwitchPreference(
+            key = PREF_SPECIALS_KEY,
+            default = false,
+            title = "Show anime specials",
+            summary = "Append season-0 OVAs/specials after regular episodes",
+            onComplete = { clearSessionCaches() },
         )
 
         screen.addEditTextPreference(
@@ -890,56 +1094,139 @@ abstract class DuckStreams :
                 "Enter an https://.../manifest.json URL or leave blank for AIOMetadata."
             },
             allowBlank = true,
-        ) {
-            clearSessionCaches()
+            onComplete = { clearSessionCaches() },
+        )
+
+        val testManifestsPreference = Preference(screen.context).apply {
+            key = PREF_TEST_MANIFESTS_KEY
+            title = "Test manifests"
+            summary = "Check configured stream, subtitle, and metadata add-ons"
+            setOnPreferenceClickListener { preference ->
+                preference.summary = "Testing manifests..."
+                preference.isEnabled = false
+                val context = preference.context
+                manifestTestScope.launch {
+                    val entries = try {
+                        testConfiguredManifests()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        listOf(ManifestTestEntry("Manifests", "", error = describeManifestError(e)))
+                    }
+                    val loaded = entries.count { it.error == null }
+                    val report = formatManifestTestReport(entries)
+                    withContext(Dispatchers.Main.immediate) {
+                        preference.summary = "Last test: $loaded/${entries.size} loaded"
+                        preference.isEnabled = true
+                        showManifestTestReport(context, report)
+                    }
+                }
+                true
+            }
+        }
+        screen.addPreference(testManifestsPreference)
+    }
+
+    private suspend fun testConfiguredManifests(): List<ManifestTestEntry> {
+        val targets = buildList {
+            val streamUrls = preferences.streamUrls.lineSequence()
+                .mapNotNull(::normalizeManifestUrl)
+                .distinct()
+                .toList()
+            if (streamUrls.isEmpty()) {
+                add(ManifestTestEntry("Stream manifest", "", error = "No stream manifest URL configured"))
+            } else {
+                streamUrls.forEachIndexed { index, url ->
+                    add(ManifestTestEntry("Stream manifest ${index + 1}", url))
+                }
+            }
+            add(ManifestTestEntry("Metadata manifest", metadataManifestUrl()))
+            if (preferences.externalSubtitles) {
+                add(ManifestTestEntry("OpenSubtitles v3", OPEN_SUBTITLES_V3_MANIFEST))
+            }
+        }
+
+        return targets.mapBounded(MAX_CONCURRENT_MANIFESTS_TEST) { target ->
+            val url = target.url.toHttpUrlOrNull()
+            if (url == null) return@mapBounded target.copy(error = "Invalid URL")
+            try {
+                val manifest = fetchJsonString(url).parseAs<ManifestDto>()
+                target.copy(
+                    name = manifest.name,
+                    capabilities = manifestCapabilities(manifest),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                target.copy(error = describeManifestError(e))
+            }
         }
     }
 
-    private data class StreamCandidate(
-        val video: Video,
-        val infoHash: String?,
-        val resolution: Int,
-        val bitrateMbps: Double?,
-        val sizeBytes: Long?,
-        val isTorrent: Boolean,
-        val episodeMatch: Boolean,
-        val fileIdx: Int?,
-        val languageKey: String,
-        val attachedSubtitleTracks: List<Track>,
-        val releaseExtras: ReleaseSubtitleExtras?,
+    private fun showManifestTestReport(context: Context, report: String) {
+        val activity = context.findActivity()
+        if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+        try {
+            AlertDialog.Builder(context)
+                .setTitle("Manifest test results")
+                .setMessage(report)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        } catch (_: Exception) {
+            // The settings screen may have been closed while the test was running.
+        }
+    }
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
+    private data class ResolvedManifest(
+        val manifestUrl: String,
+        val baseUrl: HttpUrl,
+        val manifest: ManifestDto,
     )
 
     companion object {
         private const val PREF_STREAMS_KEY = "pref_streams"
         private const val PREF_META_KEY = "pref_meta"
         private const val PREF_LANGUAGE_KEY = "pref_language"
+        private const val PREF_SUBTITLE_LANGUAGE_KEY = "pref_subtitle_language"
         private const val PREF_TITLE_STYLE_KEY = "pref_title_style"
         private const val TITLE_STYLE_MINIMAL = "minimal"
         private const val TITLE_STYLE_EMOJI = "emoji"
         private const val PREF_DIAGNOSTICS_KEY = "pref_stream_diagnostics"
         private const val PREF_UNVERIFIED_TORRENTS_KEY = "pref_unverified_torrents"
+        private const val PREF_EXTERNAL_SUBTITLES_KEY = "pref_external_subtitles"
+        private const val PREF_RELEASE_SUBTITLES_KEY = "pref_release_subtitles"
+        private const val PREF_INCLUDE_HTTP_KEY = "pref_include_http_streams"
+        private const val PREF_SPECIALS_KEY = "pref_show_specials"
+        private const val PREF_MIN_RESOLUTION_KEY = "pref_min_resolution"
+        private const val PREF_TEST_MANIFESTS_KEY = "pref_test_manifests"
+        private const val MIN_RESOLUTION_ANY = "any"
         private const val DEFAULT_META_MANIFEST = "https://aiometadata.elfhosted.com/stremio/fd14ca8b-cb32-40ec-9752-35a2c561f51c/manifest.json"
         private const val LEGACY_CINEMETA_MANIFEST = "https://v3-cinemeta.strem.io/manifest.json"
-        private const val MAX_RESULTS = 40
+        private const val PAGE_SIZE = 40
         private const val MAX_STREAMS = 300
         private const val MAX_RELEASE_SUBTITLE_CANDIDATES = 3
+        private const val MAX_CONCURRENT_CATALOGS = 4
+        private const val MAX_CONCURRENT_SUBTITLE_REQUESTS = 6
+        private const val REQUEST_ATTEMPTS = 2
+        private const val RETRY_BASE_DELAY_MS = 350L
+        private const val MANIFEST_CACHE_TTL_MS = 15 * 60 * 1000L
+        private const val FALLBACK_MANIFEST_CACHE_TTL_MS = 60 * 1000L
+        private const val MAX_CONCURRENT_MANIFESTS_TEST = 4
+        private const val META_CACHE_TTL_MS = 10 * 60 * 1000L
+        private const val CATALOG_CACHE_TTL_MS = 5 * 60 * 1000L
+        private const val STREAM_CACHE_TTL_MS = 2 * 60 * 1000L
+        private const val SUBTITLE_CACHE_TTL_MS = 10 * 60 * 1000L
 
         private const val NO_MANIFEST_ERROR =
             "Could not load the stream addon manifest. Check the URL and your connection."
-        private val RESOLUTION_PRIORITY = listOf("4320p", "2160p", "1440p", "1080p", "720p", "480p")
 
-        private val RESOLUTION_REGEX = Regex(
-            """(?i)(?<![a-z0-9])(4320p|2160p|4k|uhd|1440p|1080p|720p|480p)(?![a-z0-9])""",
-        )
         private val FORMAT_REGEX = Regex("(?i)\\b(mkv|mp4|webm|avi|mov|m3u8)\\b")
         private val FORMAT_EXTENSION_REGEX = Regex("(?i)(mkv|mp4|webm|avi|mov|m3u8)")
-        private val LANGUAGE_TAG_REGEX = Regex("(?i)^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$")
-        private val SIZE_REGEX = Regex(
-            """(?i)\b(\d+(?:\.\d+)?)\s*(GB|MB)\b""",
-        )
-
-        private val BITRATE_REGEX = Regex(
-            """(?i)\b(\d+(?:\.\d+)?)\s*(Mbps|Mb/s|kbps)\b""",
-        )
     }
 }

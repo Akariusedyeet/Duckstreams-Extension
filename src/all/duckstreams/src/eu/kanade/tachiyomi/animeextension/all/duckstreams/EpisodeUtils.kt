@@ -176,9 +176,11 @@ internal fun buildEpisodeList(
 
         // AnymeX derives its season selector from "Season N" in the episode title. Keep that only
         // for live-action TV/movies; anime (including OVAs) stays one continuous numbered list with
-        // only the episode dropdown so season-based metadata is not split or mismatched.
+        // only the episode dropdown so season-based metadata is not split or mismatched. AnymeX
+        // still needs the episode number in the title for its parser, so use "Episode N - title"
+        // without the season prefix.
         val episodeName = if (isAnime) {
-            title
+            if (title == "Episode $number") title else "Episode $number - $title"
         } else {
             val displayEpisode = episode.takeIf { it > 0 } ?: number
             "Season $season - Episode $displayEpisode - $title"

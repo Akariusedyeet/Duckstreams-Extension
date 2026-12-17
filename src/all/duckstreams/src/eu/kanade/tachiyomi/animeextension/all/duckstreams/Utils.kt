@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
+import eu.kanade.tachiyomi.network.HttpException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
 import java.net.URLEncoder
 
 /** Normalizes a Stremio manifest entry to an HTTPS manifest URL; non-manifest or unsafe URLs return null. */
@@ -33,3 +35,7 @@ private fun encode(value: String, plusForSpace: Boolean): String {
 }
 
 fun String.takeNotBlank(): String? = this.takeIf { it.isNotBlank() }
+
+/** Only IO failures and 5xx responses are worth retrying; 4xx responses fail fast. */
+internal fun isTransientNetworkFailure(error: Throwable): Boolean = error is IOException ||
+    (error is HttpException && error.code >= 500)

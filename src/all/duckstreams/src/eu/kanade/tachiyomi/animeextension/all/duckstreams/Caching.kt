@@ -33,7 +33,7 @@ internal class TtlCache<K, V>(
     }
 
     @Synchronized
-    fun put(key: K, value: V) {
+    fun put(key: K, value: V, ttlMillis: Long = this.ttlMillis) {
         entries[key] = Entry(value, clock() + ttlMillis)
     }
 

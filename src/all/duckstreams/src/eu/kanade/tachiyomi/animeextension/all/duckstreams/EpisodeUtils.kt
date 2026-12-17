@@ -183,19 +183,10 @@ internal fun expectedEpisode(media: MediaUrl): ExpectedEpisode {
     return ExpectedEpisode(absolute, media.season, media.episode ?: absolute)
 }
 
-private val BATCH_MARKER = Regex("(?i)\\b(?:batch|complete|season\\s*pack|full\\s*season)\\b")
-private val SEASON_ONLY = Regex("(?i)\\bS\\d{1,2}\\b(?![\\s._-]*E)")
-private val RANGE_MARKER = Regex(
-    "(?i)E\\d{1,4}\\s*[-~]\\s*E\\d{1,4}(?![0-9a-z])|\\b\\d{1,4}\\s*[-~]\\s*\\d{1,4}\\b",
-)
 private val HASH_OR_DIGITS = Regex("(?i)^(?:[0-9a-f]{8}|\\d+)$")
 private val SXXEYY = Regex("(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})(?!\\d)")
 private val NUMBERED_EPISODE_LABEL = Regex("(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*\\d+(?![0-9])")
 private val DASH_EPISODE_LABEL = Regex("(?<![\\w.])\\s*-\\s*0*\\d{1,4}(?![\\w])")
-
-private fun String.looksLikePackLabel(): Boolean = BATCH_MARKER.containsMatchIn(this) ||
-    SEASON_ONLY.containsMatchIn(this) ||
-    RANGE_MARKER.containsMatchIn(this)
 
 /** Pure name check. [season] may be null (absolute numbering). */
 internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): Boolean {

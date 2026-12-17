@@ -85,10 +85,10 @@ internal fun subtitleAvailabilityLabel(
     emoji: Boolean,
 ): String? {
     if (tracks.isEmpty()) return null
-    val preferred = languageCode(preferredLanguage)
+    val priority = languagePriority(preferredLanguage)
     val languages = tracks.mapNotNull { languageCode(it.lang) }
         .distinct()
-        .sortedBy { if (it == preferred) 0 else 1 }
+        .sortedBy { languagePriorityRank(it, priority) }
         .take(3)
     val codeText = languages.joinToString("/") { it.uppercase(Locale.ROOT) }
     val details = listOf("${tracks.size} sub${if (tracks.size == 1) "" else "s"}", codeText.takeIf(String::isNotEmpty))

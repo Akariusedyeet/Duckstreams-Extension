@@ -191,8 +191,11 @@ class PolishUtilsTest {
         val defaultEpisodes = buildEpisodeList(meta, media)
         val withSpecials = buildEpisodeList(meta, media, includeSpecials = true)
 
-        assertEquals(listOf("Start", "Next"), defaultEpisodes.map { it.name })
-        assertEquals(listOf("Start", "Next", "Special 1 - OVA"), withSpecials.map { it.name })
+        assertEquals(listOf("Episode 1 - Start", "Episode 2 - Next"), defaultEpisodes.map { it.name })
+        assertEquals(
+            listOf("Episode 1 - Start", "Episode 2 - Next", "Special 1 - OVA"),
+            withSpecials.map { it.name },
+        )
         assertEquals(listOf(1F, 2F, 3F), withSpecials.map { it.episode_number })
         assertTrue(withSpecials.last().url.contains("e:0:1|v:kitsu:1:100"))
     }

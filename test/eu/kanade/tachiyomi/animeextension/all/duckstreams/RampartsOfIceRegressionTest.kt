@@ -93,7 +93,7 @@ class RampartsOfIceRegressionTest {
         val episodes = buildEpisodeList(s2Meta, s2Media)
         val s2e1 = episodes.single { it.url.endsWith("|v:kitsu:50827:1") }
 
-        assertEquals("Episode 15 - Clouds and Rain", s2e1.name)
+        assertEquals("Clouds and Rain", s2e1.name)
         assertEquals(15F, s2e1.episode_number)
         assertTrue(s2e1.url.contains("|e:2:1|v:kitsu:50827:1"))
 
@@ -108,7 +108,7 @@ class RampartsOfIceRegressionTest {
         val firstSeason = episodes.single { it.url.endsWith("|v:kitsu:50465:1") }
         assertTrue(firstSeason.url.contains("|e:1:1|v:kitsu:50465:1"))
         assertEquals(1F, firstSeason.episode_number)
-        assertEquals("Episode 1 - Lines and Walls", firstSeason.name)
+        assertEquals("Lines and Walls", firstSeason.name)
     }
 
     @Test

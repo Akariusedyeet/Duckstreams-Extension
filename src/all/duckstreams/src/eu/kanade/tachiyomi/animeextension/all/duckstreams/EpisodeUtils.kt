@@ -33,14 +33,92 @@ internal fun episodeNumber(video: VideoDto, index: Int, isAnime: Boolean): Int? 
 
 /**
  * Separates the host-facing continuous episode number from a provider-verified series-absolute
- * episode number. [absolute] is populated only when every video uses series-absolute ids belonging
- * to the current metadata entry; TVDB season/episode coordinates and per-season entries never
- * become absolute numbers by arithmetic.
+ * episode number. [absolute] is populated per verified canonical video when [baseId] uses
+ * series-absolute ids, even if unrelated videos carry foreign or blank ids; TVDB season/episode
+ * coordinates and per-season entries never become absolute numbers by arithmetic.
  */
 internal data class EpisodeNumbering(
     val display: Int?,
     val absolute: Int?,
 )
+
+private data class CanonicalAnimeId(
+    val base: String,
+    val episode: Int,
+)
+
+private fun String.parseCanonicalAnimeId(): CanonicalAnimeId? {
+    val match = ANIME_EPISODE_ID.matchEntire(trim()) ?: return null
+    val episode = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    return CanonicalAnimeId(base = match.value.substringBeforeLast(':'), episode = episode)
+}
+
+private fun usesSeriesAbsoluteBase(
+    videos: List<VideoDto>,
+    isAnime: Boolean,
+    baseId: String,
+    perSeasonEntry: Boolean,
+): Boolean {
+    if (!isAnime || perSeasonEntry) return false
+    val normalizedBase = baseId.trim()
+    if (normalizedBase.isEmpty()) return false
+
+    val regularParsed = videos.asSequence()
+        .filter { (it.season ?: 1) > 0 }
+        .map { it to it.id.parseCanonicalAnimeId() }
+        .toList()
+    val canonicalEntries = regularParsed.mapNotNull { (video, id) ->
+        id?.takeIf { it.base.equals(normalizedBase, ignoreCase = true) }?.let { video to it }
+    }
+    if (canonicalEntries.isEmpty()) return false
+
+    // Canonical baseId entries whose id suffix exceeds or overrides local season/episode
+    // coordinates explicitly establish a series-absolute sequence regardless of stray foreign or
+    // blank ids elsewhere in the list.
+    val canonicalProvesAbsolute = canonicalEntries.any { (video, id) ->
+        val localEp = video.episode?.takeIf { it > 0 }
+        localEp != null && id.episode != localEp
+    }
+    if (canonicalProvesAbsolute) return true
+
+    // Per-season Kitsu entries restart numbering at episode 1 per season. Reject series-absolute
+    // promotion when baseId entries sit in season > 1 with restarted local numbering (e.g.
+    // Ramparts of Ice S2 kitsu:50827:1..13) or another anime base covers another season cleanly.
+    val laterCanonical = canonicalEntries.filter { (video, _) -> (video.season ?: 1) > 1 && video.episode != null }
+    if (laterCanonical.isNotEmpty() && laterCanonical.all { (video, id) -> video.episode == id.episode }) {
+        return false
+    }
+
+    val canonicalSeasons = canonicalEntries.map { (video, _) -> video.season ?: 1 }.toSet()
+    val canonicalMax = canonicalEntries.maxOf { (_, id) -> id.episode }
+    val baseProvider = normalizedBase.substringBefore(':')
+    val hasOtherPerSeasonAnimeBase = canonicalMax <= canonicalEntries.size + 5 &&
+        regularParsed.any { (video, id) ->
+            if (id == null || id.base.equals(normalizedBase, ignoreCase = true)) return@any false
+            if (!id.base.substringBefore(':').equals(baseProvider, ignoreCase = true)) return@any false
+            val season = video.season ?: 1
+            season !in canonicalSeasons && video.episode == id.episode
+        }
+    return !hasOtherPerSeasonAnimeBase
+}
+
+private fun repairCanonicalSeasonOneCoordinates(
+    videos: List<VideoDto>,
+    isAnime: Boolean,
+    baseId: String,
+    perSeasonEntry: Boolean,
+): List<VideoDto> {
+    if (!usesSeriesAbsoluteBase(videos, isAnime, baseId, perSeasonEntry)) return videos
+    val normalizedBase = baseId.trim()
+    return videos.map { video ->
+        val season = video.season ?: 1
+        if (season != 1) return@map video
+        val canonical = video.id.parseCanonicalAnimeId() ?: return@map video
+        if (!canonical.base.equals(normalizedBase, ignoreCase = true)) return@map video
+        if (video.episode == canonical.episode) return@map video
+        video.copy(season = 1, episode = canonical.episode)
+    }
+}
 
 internal fun episodeNumberings(
     videos: List<VideoDto>,
@@ -54,15 +132,56 @@ internal fun episodeNumberings(
         }
     }
 
-    val idMatches = videos.map { ANIME_EPISODE_ID.matchEntire(it.id) }
-    val idBases = idMatches.mapNotNull { it?.value?.substringBeforeLast(':') }.distinct()
-    val usesSeriesAbsoluteIds = !perSeasonEntry &&
-        idMatches.all { it != null } &&
-        idBases.singleOrNull()?.equals(baseId, ignoreCase = true) == true
-    if (usesSeriesAbsoluteIds) {
+    if (usesSeriesAbsoluteBase(videos, isAnime = true, baseId = baseId, perSeasonEntry = perSeasonEntry)) {
+        val normalizedBase = baseId.trim()
+        val canonicalIds = videos.map { video ->
+            video.id.parseCanonicalAnimeId()?.takeIf { it.base.equals(normalizedBase, ignoreCase = true) }
+        }
+        val canonicalOffsetsBySeason = HashMap<Int, Int>()
+        val maxCanonicalBySeason = HashMap<Int, Int>()
+        videos.forEachIndexed { index, video ->
+            val abs = canonicalIds[index]?.episode ?: return@forEachIndexed
+            val season = video.season ?: 1
+            maxCanonicalBySeason[season] = maxOf(maxCanonicalBySeason[season] ?: 0, abs)
+            val localEp = video.episode?.takeIf { it > 0 } ?: return@forEachIndexed
+            if (season == 1 && localEp != abs) return@forEachIndexed
+            canonicalOffsetsBySeason[season] = maxOf(canonicalOffsetsBySeason[season] ?: Int.MIN_VALUE, abs - localEp)
+        }
+
+        val seasonOrder = videos.map { it.season ?: 1 }.distinct().sorted()
+        val fallbackStartBySeason = HashMap<Int, Int>()
+        var runningDisplayMax = 0
+        for (season in seasonOrder) {
+            fallbackStartBySeason[season] = runningDisplayMax
+            val seasonCanonMax = maxCanonicalBySeason[season] ?: 0
+            val seasonUncoveredCount = videos.indices.count { i ->
+                (videos[i].season ?: 1) == season && canonicalIds[i] == null
+            }
+            runningDisplayMax = maxOf(runningDisplayMax, seasonCanonMax)
+            if (season !in canonicalOffsetsBySeason && seasonUncoveredCount > 0) {
+                runningDisplayMax += seasonUncoveredCount
+            }
+        }
+
+        val nonCanonicalSeenInSeason = HashMap<Int, Int>()
         return videos.mapIndexed { index, video ->
-            val absolute = idMatches[index]?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-            EpisodeNumbering(absolute, absolute = absolute)
+            val abs = canonicalIds[index]?.episode
+            if (abs != null) {
+                return@mapIndexed EpisodeNumbering(abs, absolute = abs)
+            }
+            val season = video.season ?: 1
+            val localEp = video.episode?.takeIf { it > 0 }
+            val anchoredOffset = canonicalOffsetsBySeason[season]
+            val display = when {
+                anchoredOffset != null && localEp != null -> (anchoredOffset + localEp).takeIf { it > 0 }
+                season == 1 && localEp != null -> localEp
+                else -> {
+                    val ordinal = (nonCanonicalSeenInSeason[season] ?: 0) + 1
+                    nonCanonicalSeenInSeason[season] = ordinal
+                    fallbackStartBySeason.getValue(season) + ordinal
+                }
+            }
+            EpisodeNumbering(display, absolute = null)
         }
     }
 
@@ -73,8 +192,7 @@ internal fun episodeNumberings(
     val seasonMaxEpisode = HashMap<Int, Int>()
     for (video in videos) {
         val season = video.season ?: 1
-        val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
-            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val idEpisode = video.id.parseCanonicalAnimeId()?.episode
         val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode ?: continue
         seasonMaxEpisode[season] = maxOf(seasonMaxEpisode[season] ?: 0, localEpisode)
     }
@@ -86,8 +204,7 @@ internal fun episodeNumberings(
     }
     return videos.map { video ->
         val season = video.season ?: 1
-        val idEpisode = ANIME_EPISODE_ID.matchEntire(video.id)
-            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val idEpisode = video.id.parseCanonicalAnimeId()?.episode
         val localEpisode = video.episode?.takeIf { it > 0 } ?: idEpisode
         EpisodeNumbering(localEpisode?.let { seasonOffsets.getValue(season) + it }, absolute = null)
     }
@@ -159,7 +276,8 @@ internal fun buildEpisodeList(
             if (singleSeason != null && sourceSeason == 1) video.copy(season = singleSeason) else video
         }
     }
-    val merged = mergeEpisodeVideos(videos)
+    val repaired = repairCanonicalSeasonOneCoordinates(videos, isAnime, media.baseId, perSeasonEntry = singleSeason != null)
+    val merged = mergeEpisodeVideos(repaired)
     val regular = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) != 0 })
     val numberings = episodeNumberings(regular, isAnime, media.baseId, perSeasonEntry = singleSeason != null)
         .map { numbering ->
@@ -292,7 +410,7 @@ private val METADATA_SEASON_PATTERNS = listOf(
     Regex("(?i)\\b0*(\\d{1,2})(?:st|nd|rd|th)\\s+season\\b"),
 )
 private val HASH_OR_DIGITS = Regex("(?i)^(?:[0-9a-f]{8}|\\d+)$")
-private const val EPISODE_NUMBER_BOUNDARY = "(?=\\z|[^\\w]|v\\d)"
+private const val EPISODE_NUMBER_BOUNDARY = "(?!\\.\\d{1,2}(?:ch)?(?![a-z0-9]))(?!-\\s*(?:bit|ch)\\b)(?=\\z|[^\\w]|v\\d)"
 private val SXXEYY = Regex(
     "(?i)(?<![a-z0-9])S0*(\\d{1,2})[\\s._-]*E0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
 )
@@ -312,12 +430,25 @@ private val NUMBERED_EPISODE_NUMBER = Regex(
     "(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
 )
 private val DASH_EPISODE_NUMBER = Regex(
-    "(?<![\\w.])\\s*-\\s*-?0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
+    "(?i)(?<![\\w.])\\s*-\\s*-?(?!0*(?:19|20)\\d{2}$EPISODE_NUMBER_BOUNDARY)0*(\\d{1,4})$EPISODE_NUMBER_BOUNDARY",
 )
 private val NUMBERED_EPISODE_LABEL = Regex(
     "(?i)(?<![a-z0-9])(?:e|ep|episode)[\\s._-]*0*\\d+$EPISODE_NUMBER_BOUNDARY",
 )
-private val DASH_EPISODE_LABEL = Regex("(?<![\\w.])\\s*-\\s*0*\\d{1,4}$EPISODE_NUMBER_BOUNDARY")
+private val DASH_EPISODE_LABEL = Regex(
+    "(?i)(?<![\\w.])\\s*-\\s*(?!0*(?:19|20)\\d{2}$EPISODE_NUMBER_BOUNDARY)0*\\d{1,4}$EPISODE_NUMBER_BOUNDARY",
+)
+private val EXPLICIT_DISPLAY_EPISODE_MARKERS = listOf(
+    SXXEYY,
+    X_STYLE,
+    SEASON_EPISODE_WORDS,
+    SEASON_SEPARATED_EPISODE,
+    NUMBERED_EPISODE_LABEL,
+)
+private val RELEASE_METADATA_DATE = Regex("\\b(?:19|20)\\d{2}-\\d{2}-\\d{2}\\b")
+private val STANDALONE_RELEASE_YEAR = Regex("\\b(?:19|20)\\d{2}\\b")
+private val EXPLICIT_EPISODE_WORD_BEFORE_YEAR = Regex("(?i)(?:^|[^a-z0-9])(?:ep\\.?|episode)[\\s._-]*$")
+private val DECIMAL_AUDIO_RANGE = Regex("\\b\\d+\\.\\d+\\s*[-~]\\s*\\d+\\.\\d+\\b")
 
 /** Pure name check. [season] may be null (absolute numbering). */
 internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): Boolean {
@@ -329,14 +460,14 @@ internal fun filenameMatchesEpisode(name: String, season: Int?, episode: Int): B
     return filenameMatchesEpisode(name, expected)
 }
 
-/** True when a torrent stream is a multi-file pack / season pack. */
+/** True when a stream represents a multi-file pack / season pack. */
 internal fun StreamDto.looksLikePack(): Boolean {
     val data = streamData
     if (data?.parsedFile?.seasonPack == true) return true
-    if (data?.filename?.looksLikePackLabel() == true) return true
-    if (data?.folderName?.looksLikePackLabel() == true) return true
-    if (data?.torrent?.title?.looksLikePackLabel() == true) return true
-    return behaviorHints?.filename?.looksLikePackLabel() == true
+    if (data?.filename?.sanitizeEpisodeText()?.looksLikePackLabel() == true) return true
+    if (data?.folderName?.sanitizeEpisodeText()?.looksLikePackLabel() == true) return true
+    if (data?.torrent?.title?.sanitizeEpisodeText()?.looksLikePackLabel() == true) return true
+    return behaviorHints?.filename?.sanitizeEpisodeText()?.looksLikePackLabel() == true
 }
 
 internal enum class EpisodeMatchStatus {
@@ -352,27 +483,37 @@ internal enum class EpisodeMatchStatus {
 
 internal fun StreamDto.episodeMatchStatus(expected: ExpectedEpisode): EpisodeMatchStatus {
     val isTorrent = infoHash != null || streamData?.torrent != null
-    if (isTorrent) {
-        val labelledSelected = selectedFileNames().filter { it.hasEpisodeLabel() }
-        if (labelledSelected.isNotEmpty()) {
-            if (labelledSelected.any { it.looksLikePackLabel() }) return EpisodeMatchStatus.UNCONFIRMED
-            // AIOStreams marks a file inside a season-pack torrent as seasonPack=true because the
-            // folder name carries the season. When the stream selects one file (fileIdx or a direct
-            // URL), its explicit episode label is authoritative and the folder/torrent title is not.
-            if (hasSelectedFileIndex() || hasPlayableHttpUrl() || !looksLikePack()) {
-                return if (labelledSelected.all { filenameMatchesEpisode(it, expected) }) {
-                    EpisodeMatchStatus.MATCH
-                } else {
-                    EpisodeMatchStatus.MISMATCH
-                }
-            }
-        }
-        if (looksLikePack()) return EpisodeMatchStatus.UNCONFIRMED
+    val selected = selectedFileNames()
+    if (selected.any { it.sanitizeEpisodeText().looksLikePackLabel() }) {
+        return EpisodeMatchStatus.UNCONFIRMED
     }
-    val names = episodeNames()
+    val labelledSelected = selected.filter { it.hasEpisodeLabel() }
+    // AIOStreams marks a file inside a season-pack release as seasonPack=true because the folder
+    // name carries the season. When the stream selects one file (fileIdx or a direct HTTP URL),
+    // its explicit episode label is authoritative over container pack metadata.
+    val hasSelectedSingleFile = hasSelectedFileIndex() || hasPlayableHttpUrl() || !looksLikePack()
+
+    if (labelledSelected.isNotEmpty() && hasSelectedSingleFile) {
+        if (!labelledSelected.all { filenameMatchesEpisode(it, expected) }) {
+            return EpisodeMatchStatus.MISMATCH
+        }
+        if (!isTorrent && hasExplicitDisplayEpisodeConflict(expected)) {
+            return EpisodeMatchStatus.MISMATCH
+        }
+        return EpisodeMatchStatus.MATCH
+    }
+
+    if (looksLikePack()) {
+        return EpisodeMatchStatus.UNCONFIRMED
+    }
+
+    val names = fallbackEpisodeNames()
     // No release name means no episode was identified, whether the stream is HTTP or torrent.
     // Playback selection requires an explicit MATCH; unlabelled streams are never silently trusted.
     if (names.isEmpty()) return EpisodeMatchStatus.UNCONFIRMED
+    if (names.any { it.sanitizeEpisodeText().looksLikePackLabel() }) {
+        return EpisodeMatchStatus.UNCONFIRMED
+    }
     val labelledNames = names.filter { it.hasEpisodeLabel() }
     if (labelledNames.isNotEmpty()) {
         return if (labelledNames.all { filenameMatchesEpisode(it, expected) }) {
@@ -417,17 +558,58 @@ private fun StreamDto.hasPlayableHttpUrl(): Boolean {
     return value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true)
 }
 
-private fun StreamDto.episodeNames(): List<String> = listOfNotNull(
-    behaviorHints?.filename,
-    streamData?.filename,
+private fun StreamDto.fallbackEpisodeNames(): List<String> = listOfNotNull(
     name,
     title,
+    description,
     streamData?.torrent?.title,
     streamData?.folderName,
-).filter { it.isNotBlank() }
+).map(String::trim)
+    .filter(String::isNotEmpty)
+    .distinct()
+
+private fun StreamDto.hasExplicitDisplayEpisodeConflict(expected: ExpectedEpisode): Boolean {
+    val displays = listOfNotNull(name, title, description)
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+    for (display in displays) {
+        val clean = display.sanitizeEpisodeText()
+        if (clean.looksLikePackLabel()) continue
+        if (!clean.hasExplicitEpisodeMarker()) continue
+        if (filenameMatchesEpisode(clean, expected)) continue
+        val numbers = episodeNumbersIn(clean)
+        val hasAnySeason = SXXEYY.containsMatchIn(clean) ||
+            X_STYLE.containsMatchIn(clean) ||
+            SEASON_EPISODE_WORDS.containsMatchIn(clean) ||
+            SEASON_SEPARATED_EPISODE.containsMatchIn(clean) ||
+            SEASON_MARKER.containsMatchIn(clean) ||
+            SEASON_WORD_MARKER.containsMatchIn(clean) ||
+            ORDINAL_SEASON_MARKER.containsMatchIn(clean)
+        if (!hasAnySeason && expected.episode != null && expected.episode in numbers && expected.absolute == null) {
+            continue
+        }
+        return true
+    }
+    return false
+}
+
+private fun String.sanitizeEpisodeText(): String {
+    val withoutDates = withoutReleaseYearRanges()
+        .replace(RELEASE_METADATA_DATE, " ")
+        .replace(DECIMAL_AUDIO_RANGE, " ")
+    return STANDALONE_RELEASE_YEAR.replace(withoutDates) { match ->
+        val prefix = withoutDates.substring(0, match.range.first)
+        if (EXPLICIT_EPISODE_WORD_BEFORE_YEAR.containsMatchIn(prefix)) match.value else " "
+    }
+}
+
+private fun String.hasExplicitEpisodeMarker(): Boolean {
+    val label = sanitizeEpisodeText()
+    return EXPLICIT_DISPLAY_EPISODE_MARKERS.any { it.containsMatchIn(label) }
+}
 
 private fun String.hasEpisodeLabel(): Boolean {
-    val label = withoutReleaseYearRanges()
+    val label = sanitizeEpisodeText()
     return SXXEYY.containsMatchIn(label) ||
         X_STYLE.containsMatchIn(label) ||
         SEASON_EPISODE_WORDS.containsMatchIn(label) ||
@@ -437,7 +619,7 @@ private fun String.hasEpisodeLabel(): Boolean {
 }
 
 internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Boolean {
-    val label = name.withoutReleaseYearRanges()
+    val label = name.sanitizeEpisodeText()
     if (label.looksLikePackLabel()) return false
 
     val seasonEpisodes = SXXEYY.findAll(label).toList()
@@ -624,17 +806,61 @@ internal fun dropPlaceholderEpisodes(videos: List<VideoDto>): List<VideoDto> {
 }
 
 internal fun mergeEpisodeVideos(vararg groups: List<VideoDto>): List<VideoDto> {
-    val episodes = LinkedHashMap<Pair<Int, Int>, VideoDto>()
+    val episodesByCoord = LinkedHashMap<Pair<Int, Int>, MutableList<VideoDto>>()
     for (video in groups.asSequence().flatten()) {
         val season = video.season?.takeIf { it >= 0 } ?: continue
         val episode = video.episode?.takeIf { it > 0 } ?: continue
         val key = season to episode
-        val current = episodes[key]
-        if (current == null || video.completenessScore() > current.completenessScore()) {
-            episodes[key] = video
+        val bucket = episodesByCoord.getOrPut(key) { mutableListOf() }
+        val canonicalKey = canonicalVideoIdentity(video)
+
+        if (bucket.isEmpty()) {
+            bucket += video
+            continue
+        }
+
+        val matchingIndex = if (canonicalKey != null) {
+            bucket.indexOfFirst { canonicalVideoIdentity(it) == canonicalKey }
+        } else {
+            0
+        }
+        if (matchingIndex >= 0) {
+            val current = bucket[matchingIndex]
+            bucket[matchingIndex] = selectMoreCompleteVideo(current, video)
+        } else {
+            val fallbackIndex = bucket.indexOfFirst { canonicalVideoIdentity(it) == null }
+            if (fallbackIndex >= 0) {
+                bucket[fallbackIndex] = selectMoreCompleteVideo(bucket[fallbackIndex], video)
+            } else {
+                // Both entries carry distinct verified canonical anime ids on the same (season,
+                // episode) coordinate, so keep both rather than letting one overwrite the other.
+                bucket += video
+            }
         }
     }
-    return episodes.values.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
+    return episodesByCoord.values
+        .flatten()
+        .sortedWith(
+            compareBy(
+                { it.season ?: 0 },
+                { it.episode ?: 0 },
+                { it.id.parseCanonicalAnimeId()?.episode ?: Int.MAX_VALUE },
+            ),
+        )
+}
+
+private fun canonicalVideoIdentity(video: VideoDto): String? = video.id.parseCanonicalAnimeId()?.let { "${it.base.lowercase(Locale.ROOT)}:${it.episode}" }
+
+private fun selectMoreCompleteVideo(current: VideoDto, candidate: VideoDto): VideoDto {
+    val winner = if (candidate.completenessScore() > current.completenessScore()) candidate else current
+    val loser = if (winner === candidate) current else candidate
+    val canonicalWinnerId = canonicalVideoIdentity(winner)
+    val canonicalLoserId = canonicalVideoIdentity(loser)
+    return if (canonicalWinnerId == null && canonicalLoserId != null) {
+        winner.copy(id = loser.id)
+    } else {
+        winner
+    }
 }
 
 private fun VideoDto.completenessScore(): Int = listOf(

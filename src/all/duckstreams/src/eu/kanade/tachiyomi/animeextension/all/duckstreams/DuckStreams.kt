@@ -10,11 +10,13 @@ import android.util.Log
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.AddonManager
+import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.AddonRole
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.AddonResource
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.CatalogDto
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ExtraType
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.ManifestDto
+import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.parseStreamAddonSlotSpecs
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -50,6 +52,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl
@@ -58,6 +61,147 @@ import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
+
+internal data class CanonicalMetaResult(
+    val meta: MetaDto? = null,
+    val failure: Exception? = null,
+    val mismatchReason: String? = null,
+)
+
+internal data class ResolvedMediaIdentity(
+    val media: MediaUrl,
+    val meta: MetaDto,
+    val updatedUrl: String? = null,
+    val resolutionSource: String,
+)
+
+internal fun preservesCanonicalIdentity(original: MediaUrl, candidate: MediaUrl): Boolean {
+    if (candidate.type != original.type) return false
+    val originalBase = original.baseId.trim()
+    val candidateBase = candidate.baseId.trim()
+    if (originalBase.isEmpty() || candidateBase.isEmpty()) return false
+    if (!candidateBase.equals(originalBase, ignoreCase = true)) return false
+    if (original.season != null && candidate.season != null && original.season != candidate.season) return false
+    if (original.episode != null && candidate.episode != null && original.episode != candidate.episode) return false
+    if (original.videoId != null && candidate.videoId != null && !original.videoId.equals(candidate.videoId, ignoreCase = true)) return false
+    if (original.absoluteEpisode != null && candidate.absoluteEpisode != null && original.absoluteEpisode != candidate.absoluteEpisode) return false
+    return true
+}
+
+/**
+ * Resolves a catalog/library entry to its canonical [MediaUrl] and verified [MetaDto].
+ *
+ * When [rawUrl] already parses into a canonical [MediaUrl], its provider, base id, media type,
+ * metadata type, episode coordinates, video id, and explicit absolute number remain authoritative:
+ * a temporary metadata lookup failure never falls back to a different base id or provider via
+ * title search. Search fallback is permitted only when [rawUrl] has no canonical identity, or
+ * when a search candidate matches the original canonical identity while preserving all canonical
+ * fields of [rawUrl].
+ */
+internal suspend fun resolveMediaIdentity(
+    rawUrl: String,
+    title: String,
+    fetchCanonicalMeta: suspend (MediaUrl) -> CanonicalMetaResult,
+    searchCandidatesByTitle: suspend (String) -> List<SearchMediaCandidate>,
+    onDiagnostic: (source: String, requested: MediaUrl?, resolved: MediaUrl, meta: MetaDto) -> Unit = { _, _, _, _ -> },
+): ResolvedMediaIdentity? {
+    val current = parseMediaUrl(rawUrl)
+    if (current != null) {
+        val direct = fetchCanonicalMeta(current)
+        val directMeta = direct.meta
+        if (directMeta != null && mediaIdentityMismatch(current, directMeta) == null) {
+            val source = if (directMeta.matchesDiscoveryTitle(title) || title.isBlank() || directMeta.name.isBlank()) {
+                "canonical-id"
+            } else {
+                // IDs are primary; a localized title difference is only a diagnostic warning.
+                "canonical-id-title-differs"
+            }
+            onDiagnostic(source, current, current, directMeta)
+            return ResolvedMediaIdentity(
+                media = current,
+                meta = directMeta,
+                resolutionSource = source,
+            )
+        }
+        if (directMeta != null && !metadataIdMatches(current, directMeta)) {
+            onDiagnostic("metadata-id-mismatch", current, current, directMeta)
+        }
+
+        // Preserve canonical identity across temporary metadata failures; only consult title
+        // search when no fetch exception occurred, and never switch to a different base id.
+        val query = title.trim()
+        if (direct.failure == null && query.isNotBlank()) {
+            val candidates = try {
+                searchCandidatesByTitle(query)
+                    .filter { preservesCanonicalIdentity(current, it.media) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (candidate in rankSearchCandidates(candidates, query, preferredType = current.type)) {
+                val fallbackLookup = fetchCanonicalMeta(candidate.media)
+                val fallbackMeta = fallbackLookup.meta ?: continue
+                if (mediaIdentityMismatch(candidate.media, fallbackMeta) != null) continue
+                if (!preservesCanonicalIdentity(current, candidate.media)) continue
+                onDiagnostic("canonical-id-search-fallback", current, current, fallbackMeta)
+                return ResolvedMediaIdentity(
+                    media = current,
+                    meta = fallbackMeta,
+                    resolutionSource = "canonical-id-search-fallback",
+                )
+            }
+        }
+
+        throw buildCanonicalResolutionFailure(current, direct)
+    }
+
+    val query = title.trim()
+    if (query.isBlank()) return null
+
+    val searchCandidates = searchCandidatesByTitle(query)
+    val exactMatch = selectExactMediaCandidate(
+        candidates = searchCandidates,
+        query = query,
+        requiredType = null,
+    ) ?: return null
+    val selected = fetchCanonicalMeta(exactMatch.media)
+    if (selected.failure != null) {
+        throw buildCanonicalResolutionFailure(exactMatch.media, selected)
+    }
+    val selectedMeta = selected.meta ?: return null
+    if (mediaIdentityMismatch(exactMatch.media, selectedMeta) != null) return null
+    onDiagnostic("exact-title-search", null, exactMatch.media, selectedMeta)
+    return ResolvedMediaIdentity(
+        media = exactMatch.media,
+        meta = selectedMeta,
+        updatedUrl = mediaUrl(exactMatch.media),
+        resolutionSource = "exact-title-search",
+    )
+}
+
+private fun buildCanonicalResolutionFailure(
+    media: MediaUrl,
+    lookup: CanonicalMetaResult,
+): IllegalStateException {
+    lookup.failure?.let { cause ->
+        val rawReason = cause.message?.takeIf(String::isNotBlank) ?: cause::class.simpleName ?: "unknown error"
+        val reason = sanitizeDiagnosticText(rawReason).ifEmpty { cause::class.simpleName ?: "unknown error" }
+        return IllegalStateException(
+            "Metadata lookup failed for ${media.describeIdentity()}: $reason",
+            cause,
+        )
+    }
+    lookup.mismatchReason?.let { reason ->
+        return IllegalStateException(
+            "Metadata identity validation failed for ${media.describeIdentity()}: $reason",
+        )
+    }
+    return IllegalStateException(
+        "Unable to verify metadata identity for ${media.describeIdentity()}. " +
+            "Refusing to substitute another series or season.",
+    )
+}
 
 internal fun parseStreamResponse(
     responseText: String,
@@ -351,78 +495,48 @@ abstract class DuckStreams :
         return SAnimeSeasonUpdate(updatedAnime, emptyList())
     }
 
-    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
-        val media = resolveMediaUrl(anime) ?: return anime
-
-        return try {
-            val meta = getCanonicalMeta(media) ?: return anime
-            anime.apply {
-                if (title.isBlank()) title = meta.name
-                description = metadataDescription(meta.description ?: description, meta.releaseInfo, meta.imdbRating)
-                meta.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
-                meta.poster?.let { thumbnail_url = it }
-                (meta.background ?: meta.poster)?.let { background_url = it }
-                season_number = media.season?.toDouble() ?: season_number
-                fetch_type = FetchType.Episodes
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            anime
+    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime = try {
+        val resolved = resolveMediaUrl(anime) ?: return anime
+        val media = resolved.media
+        val meta = resolved.meta
+        anime.apply {
+            if (title.isBlank()) title = meta.name
+            description = metadataDescription(meta.description ?: description, meta.releaseInfo, meta.imdbRating)
+            meta.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
+            meta.poster?.let { thumbnail_url = it }
+            (meta.background ?: meta.poster)?.let { background_url = it }
+            season_number = media.season?.toDouble() ?: season_number
+            fetch_type = FetchType.Episodes
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        anime
     }
 
-    private suspend fun resolveMediaUrl(anime: SAnime): MediaUrl? {
-        val current = parseMediaUrl(anime.url)
-        if (current != null) {
-            val meta = getCanonicalMeta(current)
-            if (meta != null && metadataIdMatches(current, meta)) {
-                val canonicalType = normalizeCatalogMediaType(meta.type)
-                if (canonicalType != null && canonicalType != current.type) {
-                    // The provider id is authoritative for its own media type. Repair a legacy
-                    // mislabelled URL only when the id matches, never by title substitution.
-                    val repaired = current.copy(type = canonicalType)
-                    anime.url = mediaUrl(repaired)
-                    logMediaResolution("repaired-type", current, repaired, meta)
-                    return repaired
+    private suspend fun resolveMediaUrl(anime: SAnime): ResolvedMediaIdentity? {
+        val resolved = resolveMediaIdentity(
+            rawUrl = anime.url,
+            title = anime.title,
+            fetchCanonicalMeta = ::getCanonicalMetaResult,
+            searchCandidatesByTitle = { query ->
+                getSearchEntries(query).mapNotNull { entry ->
+                    parseMediaUrl(entry.url)?.let { SearchMediaCandidate(entry.title, it) }
                 }
-                if (meta.matchesDiscoveryTitle(anime.title) || anime.title.isBlank() || meta.name.isBlank()) {
-                    logMediaResolution("canonical-id", current, current, meta)
-                    return current
-                }
-                // IDs are primary; a localized title difference is only a diagnostic warning.
-                logMediaResolution("canonical-id-title-differs", current, current, meta)
-                return current
-            }
-            if (meta != null) {
-                logMediaResolution("metadata-id-mismatch", current, current, meta)
-            }
-        }
-
-        val query = anime.title.trim()
-        if (query.isBlank()) return null
-
-        val searchCandidates = getSearchEntries(query).mapNotNull { entry ->
-            parseMediaUrl(entry.url)?.let { SearchMediaCandidate(entry.title, it) }
-        }
-        val currentType = current?.type
-        val exactMatch = selectExactMediaCandidate(
-            candidates = searchCandidates,
-            query = query,
-            requiredType = currentType,
+            },
+            onDiagnostic = ::logMediaResolution,
         ) ?: return null
-        val selectedMeta = getCanonicalMeta(exactMatch.media) ?: return null
-        if (mediaIdentityMismatch(exactMatch.media, selectedMeta) != null) return null
-        anime.url = mediaUrl(exactMatch.media)
-        logMediaResolution("exact-title-search", current, exactMatch.media, selectedMeta)
-        return exactMatch.media
+        resolved.updatedUrl?.let { anime.url = it }
+        return resolved
     }
 
     /**
      * Fetches metadata for the exact canonical id, trying the stored metadata type, its normalized
      * form, and the matching anime.* endpoint. The result must carry the same id and media type.
      */
-    private suspend fun getCanonicalMeta(media: MediaUrl): MetaDto? {
+    private suspend fun getCanonicalMeta(media: MediaUrl): MetaDto? = getCanonicalMetaResult(media).meta
+
+    private suspend fun getCanonicalMetaResult(media: MediaUrl): CanonicalMetaResult {
         val types = buildList {
             add(media.metadataType)
             add(media.type)
@@ -431,13 +545,31 @@ abstract class DuckStreams :
             }
         }.map(String::trim).filter(String::isNotEmpty).distinctBy { it.lowercase(Locale.ROOT) }
 
+        var firstFailure: Exception? = null
+        var lastMismatchReason: String? = null
         for (type in types) {
-            val meta = getPreferredMeta(type, media.baseId) ?: continue
-            if (metadataIdMatches(media, meta) && normalizeCatalogMediaType(meta.type) == media.type) {
-                return meta
+            val lookup = getMetaResult(metadataManifestUrl(), type, media.baseId)
+            if (lookup.failure != null) {
+                if (firstFailure == null || !isTransientNetworkFailure(firstFailure)) {
+                    firstFailure = lookup.failure
+                }
+                continue
             }
+            if (lookup.mismatchReason != null) {
+                lastMismatchReason = lookup.mismatchReason
+            }
+            val meta = lookup.meta ?: continue
+            val mismatch = mediaIdentityMismatch(media, meta)
+            if (mismatch == null) {
+                return CanonicalMetaResult(meta = meta)
+            }
+            lastMismatchReason = mismatch
         }
-        return null
+        return CanonicalMetaResult(
+            meta = null,
+            failure = firstFailure,
+            mismatchReason = lastMismatchReason,
+        )
     }
 
     private fun logMediaResolution(
@@ -457,10 +589,22 @@ abstract class DuckStreams :
 
     private suspend fun getPreferredMeta(type: String, id: String): MetaDto? = getMeta(metadataManifestUrl(), type, id)
 
-    private suspend fun getMeta(manifestUrl: String, type: String, id: String): MetaDto? {
-        val resolved = getManifest(manifestUrl) ?: return null
+    private suspend fun getMeta(manifestUrl: String, type: String, id: String): MetaDto? = getMetaResult(manifestUrl, type, id).meta
+
+    private suspend fun getMetaResult(manifestUrl: String, type: String, id: String): CanonicalMetaResult {
+        val manifestResult = getManifestResult(manifestUrl)
+        val resolved = manifestResult.resolved
+            ?: return CanonicalMetaResult(failure = manifestResult.toException())
         if (!resolved.manifest.supports(AddonResource.META, type, id)) {
-            return null
+            return CanonicalMetaResult(
+                mismatchReason = describeUnsupportedManifestResource(
+                    manifest = resolved.manifest,
+                    resourceType = AddonResource.META,
+                    entryType = type,
+                    id = id,
+                    addonLabel = "Metadata addon",
+                ),
+            )
         }
 
         val url = resolved.baseUrl.newBuilder()
@@ -469,24 +613,25 @@ abstract class DuckStreams :
             .addPathSegment("$id.json")
             .build()
         val key = metaCacheKey(manifestUrl, type, id)
-        metaCache.get(key)?.let { return it }
+        metaCache.get(key)?.let { return CanonicalMetaResult(meta = it) }
 
         return try {
             val meta = fetchJsonString(url).parseAs<MetaResultDto>().meta
             if (meta != null) metaCache.put(key, meta)
-            meta
+            CanonicalMetaResult(meta = meta)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            null
+        } catch (e: Exception) {
+            CanonicalMetaResult(failure = e)
         }
     }
 
     // ============================== Episodes ==============================
 
     private suspend fun fetchAnimeEpisodes(anime: SAnime): List<SEpisode> {
-        val media = resolveMediaUrl(anime)
+        val resolved = resolveMediaUrl(anime)
             ?: throw IllegalStateException("This title has no playable metadata id. Try searching for it again.")
+        val media = resolved.media
 
         if (media.type == "movie") {
             return listOf(
@@ -500,7 +645,7 @@ abstract class DuckStreams :
 
         // Make sure the provider metadata itself carries the requested canonical id/type before
         // any episode numbering happens.
-        var meta = verifiedMetaOrThrow(media, getCanonicalMeta(media))
+        var meta = verifiedMetaOrThrow(media, resolved.meta)
 
         var episodeMedia = media
         if (meta.needsAnimeNumbering(media)) {
@@ -594,19 +739,28 @@ abstract class DuckStreams :
             throw IllegalStateException("Set your Duck Streams manifest URL in DuckStreams settings.")
         }
 
-        val addons = try {
-            streamManager.getAddons()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyList()
+        val addonLoadState = streamManager.loadAddons()
+        if (preferences.showStreamDiagnostics) {
+            addonLoadState.optionalFailures.forEach { optional ->
+                val reason = optional.failure?.summary ?: "unknown error"
+                Log.w(
+                    "DuckStreams",
+                    "optional subtitle addon failed slot=${optional.slotIndex + 1} reason=$reason",
+                )
+            }
         }
-
-        val addon = addons.firstOrNull()
-            ?: throw IllegalStateException(NO_MANIFEST_ERROR)
+        val addon = addonLoadState.requireStreamAddon()
 
         if (!addon.manifest.supports(AddonResource.STREAM, media.type, media.streamId)) {
-            throw IllegalStateException("This addon does not provide streams for ${media.type}.")
+            throw IllegalStateException(
+                describeUnsupportedManifestResource(
+                    manifest = addon.manifest,
+                    resourceType = AddonResource.STREAM,
+                    entryType = media.type,
+                    id = media.streamId,
+                    addonLabel = "Stream addon #1",
+                ),
+            )
         }
 
         val streams = fetchStreams(addon, media)
@@ -620,6 +774,7 @@ abstract class DuckStreams :
         }
         val isMovie = media.type == "movie"
         val subtitleBaseUrl = subtitleBaseDirectory(addon.getTransportUrl())
+        val rawSummary = summarizeRawStreams(streams)
         val candidates = streams.mapNotNull { stream ->
             stream.toCandidate(expected, isMovie, subtitleBaseUrl)
         }
@@ -638,7 +793,8 @@ abstract class DuckStreams :
             Log.d(
                 "DuckStreams",
                 "stream-map media=${media.describeIdentity()} expected=[${expected.describe()}] " +
-                    "hostEpisode=${episode.episode_number} streamId=$requestId raw=${streams.size} http=${stats.httpCount} " +
+                    "hostEpisode=${episode.episode_number} streamId=$requestId raw=${streams.size} " +
+                    "unplayable=${rawSummary.unplayableCount} http=${stats.httpCount} " +
                     "http-dropped-filename-mismatch=${stats.httpMismatchDropped} " +
                     "http-explicit-mismatch=${stats.httpExplicitMismatchDropped} " +
                     "http-unconfirmed=${stats.httpUnconfirmedDropped} " +
@@ -650,19 +806,19 @@ abstract class DuckStreams :
 
         if (unique.isEmpty()) {
             throw IllegalStateException(
-                "No verified streams for ${media.describeIdentity()} " +
-                    "(${expected.describe()}). Refusing to play a different episode. raw=${streams.size} http=${stats.httpCount} " +
-                    "http-episode-mismatch=${stats.httpMismatchDropped} http-explicit-mismatch=${stats.httpExplicitMismatchDropped} " +
-                    "http-unconfirmed=${stats.httpUnconfirmedDropped} " +
-                    "http-dropped-pref=${stats.httpHiddenDropped} resolution-dropped=${stats.resolutionDropped} " +
-                    "p2p-kept=${stats.p2pKept} p2p-dropped=${stats.p2pDropped} " +
-                    "p2p-explicit-mismatch=${stats.p2pExplicitMismatchDropped}",
+                buildNoVerifiedStreamsMessage(
+                    media = media,
+                    expected = expected,
+                    rawCount = streams.size,
+                    rawSummary = rawSummary,
+                    stats = stats,
+                ),
             )
         }
 
         val imdbId = resolveImdbId(media)
         val requestIds = subtitleRequestIds(media, imdbId, episode.episode_number)
-        val subtitleAddons = buildSubtitleAddons(addons, media, requestIds)
+        val subtitleAddons = buildSubtitleAddons(addonLoadState.subtitleAddons, media, requestIds)
         val releaseExtrasKeys = if (preferences.releaseSubtitleRequests) {
             unique.asSequence()
                 .filter { it.attachedSubtitleTracks.isEmpty() }
@@ -800,7 +956,7 @@ abstract class DuckStreams :
             } catch (e: Exception) {
                 // A subtitle addon can fail without making a playable stream unavailable.
                 if (preferences.showStreamDiagnostics) {
-                    Log.w("DuckStreams", "subtitle request failed provider=${request.providerName}: ${e.message}")
+                    Log.w("DuckStreams", "subtitle request failed provider=${request.providerName}: ${describeManifestError(e)}")
                 }
                 emptyList()
             }
@@ -858,24 +1014,30 @@ abstract class DuckStreams :
             .set("User-Agent", "AIOStreams/DuckStreams")
             .build()
         val key = streamCacheKey(addon.getTransportUrl().toString(), media)
-        streamCache.get(key)?.let { return it }
 
-        val streams: List<StreamDto> = try {
-            val responseText = fetchJsonString(url, streamHeaders)
-            parseStreamResponse(responseText, media)
+        return try {
+            fetchAndCacheStreams(
+                streamCache = streamCache,
+                cacheKey = key,
+                fetchStreamsJson = { cacheControl ->
+                    fetchJsonString(url, streamHeaders, cacheControl = cacheControl)
+                },
+                parseStreams = { responseText ->
+                    parseStreamResponse(responseText, media)
+                },
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: IllegalStateException) {
             throw e
         } catch (e: Exception) {
-            val reason = e.message ?: e::class.simpleName ?: "unknown error"
+            val rawReason = e.message ?: e::class.simpleName ?: "unknown error"
+            val reason = sanitizeDiagnosticText(rawReason).ifEmpty { e::class.simpleName ?: "unknown error" }
             throw IllegalStateException(
                 "AIOStreams stream request failed for ${media.type}/${media.streamId}: $reason",
                 e,
             )
         }
-        streamCache.put(key, streams)
-        return streams
     }
 
     private fun StreamDto.toCandidate(
@@ -983,17 +1145,28 @@ abstract class DuckStreams :
             .build()
     }
 
-    private suspend fun fetchJsonString(url: HttpUrl): String = fetchJsonString(url, headers)
-
-    /**
-     * Fetches a JSON body with a single retry for transient IO/5xx failures. Client errors (4xx)
-     * fail immediately. The HTTP client still applies its default caching and rate limiting.
-     */
-    private suspend fun fetchJsonString(url: HttpUrl, requestHeaders: Headers): String {
+    private suspend fun fetchJsonString(
+        url: HttpUrl,
+        requestHeaders: Headers = headers,
+        cacheControl: CacheControl? = null,
+        markRefreshedOnSuccess: Boolean = true,
+    ): String {
+        val epoch = httpCacheBypass.currentEpoch()
+        val urlKey = url.toString()
+        val effectiveCacheControl = cacheControl ?: httpCacheBypass.cacheControlFor(urlKey)
         var lastFailure: Exception? = null
         for (attempt in 0 until REQUEST_ATTEMPTS) {
             try {
-                return client.get(url, requestHeaders).use { it.body.string() }
+                val response = if (effectiveCacheControl != null) {
+                    client.get(url, requestHeaders, effectiveCacheControl)
+                } else {
+                    client.get(url, requestHeaders)
+                }
+                return response.use { it.body.string() }.also {
+                    if (cacheControl == null && markRefreshedOnSuccess) {
+                        httpCacheBypass.markRefreshed(urlKey, epoch)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1007,40 +1180,82 @@ abstract class DuckStreams :
         throw lastFailure ?: IllegalStateException("Request failed for ${url.host}")
     }
 
-    private suspend fun getManifest(manifestUrl: String): ResolvedManifest? {
-        manifestCache.get(manifestUrl)?.let { return it }
-        val url = manifestUrl.toHttpUrlOrNull() ?: return null
-        val base = manifestBaseUrl(manifestUrl) ?: return null
+    private suspend fun getManifest(manifestUrl: String): ResolvedManifest? = getManifestResult(manifestUrl).resolved
 
+    private suspend fun getManifestResult(manifestUrl: String): ManifestLoadResult {
+        manifestCache.get(manifestUrl)?.let { return ManifestLoadResult(resolved = it) }
+        if (manifestUrl.isBlank()) {
+            return ManifestLoadResult(
+                failure = ManifestFailure(
+                    kind = ManifestFailureKind.MISSING,
+                    summary = "No metadata manifest URL configured",
+                ),
+            )
+        }
+        val normalized = normalizeManifestUrl(manifestUrl)
+        val url = normalized?.toHttpUrlOrNull()
+        val base = normalized?.let(::manifestBaseUrl)
+        if (url == null || base == null) {
+            val invalidCause = IllegalArgumentException("Invalid metadata manifest URL")
+            return ManifestLoadResult(
+                failure = ManifestFailure(
+                    kind = ManifestFailureKind.INVALID_URL,
+                    summary = "Must be https://.../manifest.json or stremio://.../manifest.json",
+                    cause = invalidCause,
+                ),
+            )
+        }
+
+        val epoch = httpCacheBypass.currentEpoch()
         return try {
-            val manifest = fetchJsonString(url).parseAs<ManifestDto>()
-            ResolvedManifest(manifestUrl, base, manifest).also { manifestCache.put(manifestUrl, it) }
+            val manifest = parseManifestJson(fetchJsonString(url, markRefreshedOnSuccess = false))
+            httpCacheBypass.markRefreshed(url.toString(), epoch)
+            val resolved = ResolvedManifest(normalized, base, manifest)
+                .also { manifestCache.put(manifestUrl, it) }
+            ManifestLoadResult(resolved = resolved)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            val primaryFailure = classifyManifestFailure(e)
             // If the default metadata provider is unreachable, fall back to the built-in Cinemeta
             // manifest so title details and catalogs still work instead of leaving the source blank.
             if (manifestUrl == DEFAULT_META_MANIFEST) {
-                fetchFallbackManifest(manifestUrl)
+                fetchFallbackManifestResult(manifestUrl, primaryFailure)
             } else {
-                null
+                ManifestLoadResult(failure = primaryFailure)
             }
         }
     }
 
-    private suspend fun fetchFallbackManifest(manifestUrl: String): ResolvedManifest? = try {
-        val fallbackUrl = LEGACY_CINEMETA_MANIFEST.toHttpUrlOrNull() ?: return null
-        val fallbackBase = manifestBaseUrl(LEGACY_CINEMETA_MANIFEST) ?: return null
-        val fallback = fetchJsonString(fallbackUrl).parseAs<ManifestDto>()
-        ResolvedManifest(LEGACY_CINEMETA_MANIFEST, fallbackBase, fallback).also {
-            // Keep the fallback short-lived so a brief AIOMetadata outage does not pin Cinemeta
-            // for the full manifest TTL; the next request after a minute retries the primary.
-            manifestCache.put(manifestUrl, it, FALLBACK_MANIFEST_CACHE_TTL_MS)
+    private suspend fun fetchFallbackManifestResult(
+        manifestUrl: String,
+        primaryFailure: ManifestFailure,
+    ): ManifestLoadResult {
+        val fallbackUrl = LEGACY_CINEMETA_MANIFEST.toHttpUrlOrNull()
+        val fallbackBase = manifestBaseUrl(LEGACY_CINEMETA_MANIFEST)
+        if (fallbackUrl == null || fallbackBase == null) {
+            return ManifestLoadResult(failure = primaryFailure)
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        null
+        val epoch = httpCacheBypass.currentEpoch()
+        return try {
+            val fallback = parseManifestJson(fetchJsonString(fallbackUrl, markRefreshedOnSuccess = false))
+            httpCacheBypass.markRefreshed(fallbackUrl.toString(), epoch)
+            val resolved = ResolvedManifest(LEGACY_CINEMETA_MANIFEST, fallbackBase, fallback).also {
+                // Keep the fallback short-lived so a brief AIOMetadata outage does not pin Cinemeta
+                // for the full manifest TTL; the next request after a minute retries the primary.
+                manifestCache.put(manifestUrl, it, FALLBACK_MANIFEST_CACHE_TTL_MS)
+            }
+            ManifestLoadResult(resolved = resolved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (fallbackError: Exception) {
+            val fallbackFailure = classifyManifestFailure(fallbackError)
+            ManifestLoadResult(
+                failure = primaryFailure.copy(
+                    summary = "${primaryFailure.summary}; Cinemeta fallback failed (${fallbackFailure.summary})",
+                ),
+            )
+        }
     }
 
     private fun clearSessionCaches() {
@@ -1050,6 +1265,7 @@ abstract class DuckStreams :
         streamCache.clear()
         subtitleCache.clear()
         streamManager.invalidate()
+        httpCacheBypass.invalidateAll()
     }
 
     // ============================ Preferences ============================
@@ -1086,6 +1302,7 @@ abstract class DuckStreams :
     private val catalogCache = TtlCache<String, CatalogListDto>(CATALOG_CACHE_TTL_MS, 64)
     private val streamCache = TtlCache<String, List<StreamDto>>(STREAM_CACHE_TTL_MS, 32)
     private val subtitleCache = TtlCache<String, List<Track>>(SUBTITLE_CACHE_TTL_MS, 128)
+    private val httpCacheBypass = SessionHttpCacheController()
     private val manifestTestScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -1272,15 +1489,27 @@ abstract class DuckStreams :
 
     private suspend fun testConfiguredManifests(): List<ManifestTestEntry> {
         val targets = buildList {
-            val streamUrls = preferences.streamUrls.lineSequence()
-                .mapNotNull(::normalizeManifestUrl)
-                .distinct()
-                .toList()
-            if (streamUrls.isEmpty()) {
+            val streamSlots = parseStreamAddonSlotSpecs(preferences.streamUrls)
+            if (streamSlots.isEmpty()) {
                 add(ManifestTestEntry("Stream manifest", "", error = "No stream manifest URL configured"))
             } else {
-                streamUrls.forEachIndexed { index, url ->
-                    add(ManifestTestEntry("Stream manifest ${index + 1}", url))
+                streamSlots.forEach { slot ->
+                    val roleLabel = if (slot.role == AddonRole.STREAM) {
+                        "Stream manifest 1"
+                    } else {
+                        "Subtitle manifest ${slot.slotIndex + 1}"
+                    }
+                    if (slot.normalizedUrl == null) {
+                        add(
+                            ManifestTestEntry(
+                                label = roleLabel,
+                                url = "",
+                                error = "Invalid manifest URL (expected https://.../manifest.json)",
+                            ),
+                        )
+                    } else {
+                        add(ManifestTestEntry(roleLabel, slot.normalizedUrl))
+                    }
                 }
             }
             add(ManifestTestEntry("Metadata manifest", metadataManifestUrl()))
@@ -1290,10 +1519,11 @@ abstract class DuckStreams :
         }
 
         return targets.mapBounded(MAX_CONCURRENT_MANIFESTS_TEST) { target ->
+            if (target.error != null) return@mapBounded target
             val url = target.url.toHttpUrlOrNull()
             if (url == null) return@mapBounded target.copy(error = "Invalid URL")
             try {
-                val manifest = fetchJsonString(url).parseAs<ManifestDto>()
+                val manifest = parseManifestJson(fetchJsonString(url, cacheControl = CacheControl.FORCE_NETWORK))
                 target.copy(
                     name = manifest.name,
                     capabilities = manifestCapabilities(manifest),
@@ -1324,6 +1554,19 @@ abstract class DuckStreams :
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()
         else -> null
+    }
+
+    private data class ManifestLoadResult(
+        val resolved: ResolvedManifest? = null,
+        val failure: ManifestFailure? = null,
+    ) {
+        fun toException(): IllegalStateException? {
+            val err = failure ?: return null
+            return IllegalStateException(
+                "Metadata manifest load failed (${err.kind.label}: ${err.summary})",
+                err.cause,
+            )
+        }
     }
 
     private data class ResolvedManifest(
@@ -1365,9 +1608,6 @@ abstract class DuckStreams :
         private const val CATALOG_CACHE_TTL_MS = 5 * 60 * 1000L
         private const val STREAM_CACHE_TTL_MS = 2 * 60 * 1000L
         private const val SUBTITLE_CACHE_TTL_MS = 10 * 60 * 1000L
-
-        private const val NO_MANIFEST_ERROR =
-            "Could not load the stream addon manifest. Check the URL and your connection."
 
         private val FORMAT_REGEX = Regex("(?i)\\b(mkv|mp4|webm|avi|mov|m3u8)\\b")
         private val FORMAT_EXTENSION_REGEX = Regex("(?i)(mkv|mp4|webm|avi|mov|m3u8)")

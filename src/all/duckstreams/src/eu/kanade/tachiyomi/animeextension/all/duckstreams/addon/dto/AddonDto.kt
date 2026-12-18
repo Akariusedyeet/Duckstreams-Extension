@@ -29,23 +29,34 @@ data class ManifestDto(
     val catalogs: List<CatalogDto> = emptyList(),
     val idPrefixes: List<String>? = null,
 ) {
-    fun isValidResource(resourceType: AddonResource, entryType: String, id: String): Boolean {
-        val isValid: (ResourceDto) -> Boolean = { r ->
-            r.name == resourceType &&
-                r.types?.any { it.equals(entryType, true) } != false &&
-                r.idPrefixes?.any { id.startsWith(it, true) } != false
-        }
+    /** Effective id prefixes for [resource], letting explicit resource prefixes override root prefixes. */
+    fun effectiveIdPrefixes(resource: ResourceDto): List<String>? = resource.idPrefixes ?: idPrefixes
 
-        if (resources.none(isValid)) {
-            return false
+    fun supportsResourceType(resourceType: AddonResource, entryType: String): Boolean {
+        if (types.none { it.equals(entryType, ignoreCase = true) }) return false
+        return resources.any { resource ->
+            resource.name == resourceType &&
+                resource.types?.any { it.equals(entryType, ignoreCase = true) } != false
         }
-
-        idPrefixes?.let {
-            return it.any { prefix -> id.startsWith(prefix, true) }
-        }
-
-        return resources.any(isValid)
     }
 
-    fun supports(resourceType: AddonResource, entryType: String, id: String): Boolean = types.any { it.equals(entryType, true) } && isValidResource(resourceType, entryType, id)
+    fun supportedIdPrefixes(resourceType: AddonResource, entryType: String): List<String>? {
+        if (!supportsResourceType(resourceType, entryType)) return null
+        val matchingResources = resources.filter { resource ->
+            resource.name == resourceType &&
+                resource.types?.any { it.equals(entryType, ignoreCase = true) } != false
+        }
+        val resolvedPrefixes = matchingResources.map(::effectiveIdPrefixes)
+        // Any unrestricted matching resource means the addon accepts any id prefix for this type.
+        if (resolvedPrefixes.any { it == null }) return null
+        return resolvedPrefixes.filterNotNull().flatten().distinct()
+    }
+
+    fun isValidResource(resourceType: AddonResource, entryType: String, id: String): Boolean = resources.any { resource ->
+        resource.name == resourceType &&
+            resource.types?.any { it.equals(entryType, ignoreCase = true) } != false &&
+            effectiveIdPrefixes(resource)?.any { prefix -> id.startsWith(prefix, ignoreCase = true) } != false
+    }
+
+    fun supports(resourceType: AddonResource, entryType: String, id: String): Boolean = supportsResourceType(resourceType, entryType) && isValidResource(resourceType, entryType, id)
 }

@@ -93,7 +93,7 @@ class RampartsOfIceRegressionTest {
         val episodes = buildEpisodeList(s2Meta, s2Media)
         val s2e1 = episodes.single { it.url.endsWith("|v:kitsu:50827:1") }
 
-        assertEquals("Episode 15 - Clouds and Rain", s2e1.name)
+        assertEquals("Season 2 - Episode 15 - Clouds and Rain", s2e1.name)
         assertEquals(15F, s2e1.episode_number)
         assertTrue(s2e1.url.contains("|e:2:1|v:kitsu:50827:1"))
 
@@ -108,7 +108,7 @@ class RampartsOfIceRegressionTest {
         val firstSeason = episodes.single { it.url.endsWith("|v:kitsu:50465:1") }
         assertTrue(firstSeason.url.contains("|e:1:1|v:kitsu:50465:1"))
         assertEquals(1F, firstSeason.episode_number)
-        assertEquals("Episode 1 - Lines and Walls", firstSeason.name)
+        assertEquals("Season 1 - Episode 1 - Lines and Walls", firstSeason.name)
     }
 
     @Test
@@ -118,7 +118,7 @@ class RampartsOfIceRegressionTest {
         )!!
         val expected = expectedEpisode(s2e1, 15F)
 
-        assertEquals(ExpectedEpisode(null, 2, 1), expected)
+        assertEquals(ExpectedEpisode(null, 2, 1, acceptsSeasonOneAlias = true), expected)
         assertEquals("series|anime.series|kitsu:50827|e:2:1|v:kitsu:50827:1", s2e1.let(::mediaUrl))
         assertNotEquals(
             streamCacheKey("https://addon.example", s2e1),
@@ -198,7 +198,8 @@ class RampartsOfIceRegressionTest {
         assertFalse(absoluteOnly.acceptsAsHttpEpisode(expected, isMovie = false))
         assertEquals(EpisodeMatchStatus.UNCONFIRMED, unconfirmed.episodeMatchStatus(expected))
         assertFalse(unconfirmed.matchesExpectedEpisode(expected))
-        assertFalse(unconfirmed.acceptsAsHttpEpisode(expected, isMovie = false))
+        // 16.17 HTTP fallback accepts unlabelled non-pack HTTP streams when no mismatch exists.
+        assertTrue(unconfirmed.acceptsAsHttpEpisode(expected, isMovie = false))
 
         val matching = StreamDto(
             url = "https://cdn.example/ramparts-s02e01.m3u8",
@@ -229,11 +230,12 @@ class RampartsOfIceRegressionTest {
             ),
         )
 
-        assertEquals(2, filtered.candidates.size)
+        assertEquals(3, filtered.candidates.size)
         assertTrue(filtered.candidates.any { it.video.videoUrl == matching.url })
+        assertTrue(filtered.candidates.any { it.video.videoUrl == unconfirmed.url })
         assertTrue(filtered.candidates.any { it.infoHash == matchingTorrent.infoHash })
         assertEquals(2, filtered.stats.httpExplicitMismatchDropped)
-        assertEquals(1, filtered.stats.httpUnconfirmedDropped)
+        assertEquals(0, filtered.stats.httpUnconfirmedDropped)
         assertEquals(1, filtered.stats.p2pExplicitMismatchDropped)
     }
 

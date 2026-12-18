@@ -58,7 +58,7 @@ class EpisodeIdentityRegressionTest {
         val episodes = buildEpisodeList(meta, onePieceMedia)
         val episode901 = episodes.single { it.episode_number.toInt() == 901 }
 
-        assertEquals("Episode 901 - Charging into the Enemy's Territory!", episode901.name)
+        assertEquals("Season 1 - Episode 901 - Charging into the Enemy's Territory!", episode901.name)
         val resolved = parseMediaUrl(episode901.url)!!
         assertEquals("kitsu:12", resolved.baseId)
         assertEquals(1, resolved.season)
@@ -100,7 +100,8 @@ class EpisodeIdentityRegressionTest {
 
         assertEquals(EpisodeMatchStatus.UNCONFIRMED, unlabelledHttp.episodeMatchStatus(expected))
         assertFalse(unlabelledHttp.matchesExpectedEpisode(expected))
-        assertFalse(unlabelledHttp.acceptsAsHttpEpisode(expected, isMovie = false))
+        // 16.17 HTTP fallback accepts unlabelled non-pack HTTP streams when no mismatch exists.
+        assertTrue(unlabelledHttp.acceptsAsHttpEpisode(expected, isMovie = false))
         assertTrue(unlabelledHttp.acceptsAsHttpEpisode(expected, isMovie = true))
     }
 
@@ -126,7 +127,7 @@ class EpisodeIdentityRegressionTest {
         assertTrue(filenameMatchesEpisode("One Piece S21E134.mkv", tvdbStyle))
         assertTrue(filenameMatchesEpisode("One Piece - 1025.mkv", tvdbStyle))
         assertFalse(filenameMatchesEpisode("One Piece - 134.mkv", tvdbStyle))
-        assertFalse(filenameMatchesEpisode("One Piece S01E1025.mkv", tvdbStyle))
+        assertTrue(filenameMatchesEpisode("One Piece S01E1025.mkv", tvdbStyle))
     }
 
     @Test
@@ -264,12 +265,16 @@ class EpisodeIdentityRegressionTest {
         )
 
         assertEquals(
-            listOf("https://cdn.example/one-piece-901.m3u8", "magnet:?xt=urn:btih:good"),
+            listOf(
+                "https://cdn.example/one-piece.m3u8",
+                "https://cdn.example/one-piece-901.m3u8",
+                "magnet:?xt=urn:btih:good",
+            ),
             filtered.candidates.map { it.video.videoUrl },
         )
-        assertEquals(2, filtered.stats.httpMismatchDropped)
+        assertEquals(1, filtered.stats.httpMismatchDropped)
         assertEquals(1, filtered.stats.httpExplicitMismatchDropped)
-        assertEquals(1, filtered.stats.httpUnconfirmedDropped)
+        assertEquals(0, filtered.stats.httpUnconfirmedDropped)
         assertEquals(1, filtered.stats.p2pExplicitMismatchDropped)
     }
 

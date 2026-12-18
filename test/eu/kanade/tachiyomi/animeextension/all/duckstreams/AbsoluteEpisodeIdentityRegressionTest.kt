@@ -235,10 +235,16 @@ class AbsoluteEpisodeIdentityRegressionTest {
         assertEquals(2, resolved.season)
         assertEquals(1, resolved.episode)
         assertNull(resolved.absoluteEpisode)
-        assertEquals(ExpectedEpisode(null, 2, 1), expectedEpisode(resolved, s2e1.episode_number))
+        assertEquals(
+            ExpectedEpisode(null, 2, 1, acceptsSeasonOneAlias = true),
+            expectedEpisode(resolved, s2e1.episode_number),
+        )
         assertTrue(filenameMatchesEpisode("The.Ramparts.of.Ice.S02E01.1080p.mkv", expectedEpisode(resolved)))
+        assertTrue(filenameMatchesEpisode("The.Ramparts.of.Ice.S01E01.1080p.mkv", expectedEpisode(resolved)))
+        assertTrue(filenameMatchesEpisode("The Ramparts of Ice - 01.mkv", expectedEpisode(resolved)))
         assertFalse(filenameMatchesEpisode("The Ramparts of Ice - 15.mkv", expectedEpisode(resolved)))
-        assertFalse(filenameMatchesEpisode("The Ramparts of Ice - 01.mkv", expectedEpisode(resolved)))
+        assertFalse(filenameMatchesEpisode("The.Ramparts.of.Ice.S02E02.1080p.mkv", expectedEpisode(resolved)))
+        assertFalse(filenameMatchesEpisode("The.Ramparts.of.Ice.S01E02.1080p.mkv", expectedEpisode(resolved)))
 
         // Live per-season Kitsu metadata ("... Season 2", all season=1, offset=14) also stays S2E1.
         val liveS2Meta = MetaDto(
@@ -257,7 +263,10 @@ class AbsoluteEpisodeIdentityRegressionTest {
         assertEquals(2, liveS2E1.season)
         assertEquals(1, liveS2E1.episode)
         assertNull(liveS2E1.absoluteEpisode)
-        assertEquals(ExpectedEpisode(null, 2, 1), expectedEpisode(liveS2E1, liveEps.first().episode_number))
+        assertEquals(
+            ExpectedEpisode(null, 2, 1, acceptsSeasonOneAlias = true),
+            expectedEpisode(liveS2E1, liveEps.first().episode_number),
+        )
     }
 
     @Test

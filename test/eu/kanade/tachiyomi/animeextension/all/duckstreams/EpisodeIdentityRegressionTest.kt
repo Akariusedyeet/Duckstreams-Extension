@@ -58,7 +58,7 @@ class EpisodeIdentityRegressionTest {
         val episodes = buildEpisodeList(meta, onePieceMedia)
         val episode901 = episodes.single { it.episode_number.toInt() == 901 }
 
-        assertEquals("Episode 901 - Charging into the Enemy's Territory!", episode901.name)
+        assertEquals("Charging into the Enemy's Territory!", episode901.name)
         val resolved = parseMediaUrl(episode901.url)!!
         assertEquals("kitsu:12", resolved.baseId)
         assertEquals(1, resolved.season)

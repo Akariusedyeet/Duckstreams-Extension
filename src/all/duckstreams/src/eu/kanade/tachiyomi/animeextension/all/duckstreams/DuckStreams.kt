@@ -459,7 +459,7 @@ abstract class DuckStreams :
             background_url = background ?: poster
             genre = genres?.takeIf { it.isNotEmpty() }?.joinToString()
             description = metadataDescription(description, releaseInfo, imdbRating)
-            fetch_type = FetchType.Episodes
+            fetch_type = initialCatalogFetchType(normalizedType, this@toCatalogAnime, preferences.showSpecials)
         }
     }
 
@@ -489,10 +489,33 @@ abstract class DuckStreams :
         fetchDetails: Boolean,
         fetchSeasons: Boolean,
     ): SAnimeSeasonUpdate {
-        val updatedAnime = (if (fetchDetails) fetchAnimeDetails(anime) else anime).apply {
-            fetch_type = FetchType.Episodes
+        val updatedAnime = if (fetchDetails) fetchAnimeDetails(anime) else anime
+        if (!fetchSeasons) return SAnimeSeasonUpdate(updatedAnime, seasons)
+
+        val resolved = resolveMediaUrl(updatedAnime)
+            ?: throw IllegalStateException("This title has no playable metadata id. Try searching for it again.")
+        val media = resolved.media
+        if (media.type == "movie") {
+            return SAnimeSeasonUpdate(updatedAnime.apply { fetch_type = FetchType.Episodes }, emptyList())
         }
-        return SAnimeSeasonUpdate(updatedAnime, emptyList())
+
+        val (episodeMedia, meta) = resolveVerifiedSeriesMeta(updatedAnime.title, media, resolved.meta)
+        val seasonEntries = buildSeasonList(
+            meta = meta,
+            episodeMedia = episodeMedia,
+            includeSpecials = preferences.showSpecials,
+            fallbackThumbnail = updatedAnime.thumbnail_url,
+            fallbackBackground = updatedAnime.background_url,
+            fallbackDescription = updatedAnime.description,
+            fallbackGenre = updatedAnime.genre,
+        )
+        if (seasonEntries.isEmpty()) {
+            throw IllegalStateException(
+                "No episodes found for ${episodeMedia.describeIdentity()}. " +
+                    "Refusing to guess an episode mapping.",
+            )
+        }
+        return SAnimeSeasonUpdate(updatedAnime, seasonEntries)
     }
 
     private suspend fun fetchAnimeDetails(anime: SAnime): SAnime = try {
@@ -506,7 +529,11 @@ abstract class DuckStreams :
             meta.poster?.let { thumbnail_url = it }
             (meta.background ?: meta.poster)?.let { background_url = it }
             season_number = media.season?.toDouble() ?: season_number
-            fetch_type = FetchType.Episodes
+            fetch_type = when {
+                media.type == "movie" -> FetchType.Episodes
+                media.season != null -> FetchType.Episodes
+                else -> anime.fetch_type
+            }
         }
     } catch (e: CancellationException) {
         throw e
@@ -643,21 +670,7 @@ abstract class DuckStreams :
             )
         }
 
-        // Make sure the provider metadata itself carries the requested canonical id/type before
-        // any episode numbering happens.
-        var meta = verifiedMetaOrThrow(media, resolved.meta)
-
-        var episodeMedia = media
-        if (meta.needsAnimeNumbering(media)) {
-            val verifiedAnime = findVerifiedAnimeEntry(
-                title = anime.title,
-                currentMeta = meta,
-            )
-            if (verifiedAnime != null) {
-                episodeMedia = verifiedAnime.first
-                meta = verifiedAnime.second
-            }
-        }
+        val (episodeMedia, meta) = resolveVerifiedSeriesMeta(anime.title, media, resolved.meta)
         val singleSeason = meta.singleSeasonNumber()
         val episodeOffset = if (singleSeason != null && singleSeason > 1 && meta.isAnime()) {
             priorSeasonEpisodeCount(meta.resolvedImdbId?.let { seriesMeta("series", it) }, singleSeason)
@@ -669,6 +682,7 @@ abstract class DuckStreams :
             media = episodeMedia,
             includeSpecials = preferences.showSpecials,
             episodeOffset = episodeOffset,
+            selectedSeason = media.season,
         )
         if (preferences.showStreamDiagnostics) {
             val absoluteCount = episodes.count { parseMediaUrl(it.url)?.absoluteEpisode != null }
@@ -685,6 +699,28 @@ abstract class DuckStreams :
                     "Refusing to guess an episode mapping.",
             )
         }
+    }
+
+    private suspend fun resolveVerifiedSeriesMeta(
+        title: String,
+        media: MediaUrl,
+        initialMeta: MetaDto,
+    ): Pair<MediaUrl, MetaDto> {
+        // Make sure the provider metadata itself carries the requested canonical id/type before
+        // any episode numbering happens.
+        var meta = verifiedMetaOrThrow(media, initialMeta)
+        var episodeMedia = media
+        if (meta.needsAnimeNumbering(media)) {
+            val verifiedAnime = findVerifiedAnimeEntry(
+                title = title,
+                currentMeta = meta,
+            )
+            if (verifiedAnime != null) {
+                episodeMedia = verifiedAnime.first
+                meta = verifiedAnime.second
+            }
+        }
+        return episodeMedia to meta
     }
 
     private suspend fun seriesMeta(type: String, baseId: String): MetaDto? = getMeta(metadataManifestUrl(), type, baseId)

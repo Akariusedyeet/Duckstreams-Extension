@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
+import eu.kanade.tachiyomi.animesource.model.FetchType
+import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import java.util.Locale
 
@@ -250,12 +252,16 @@ internal fun priorSeasonEpisodeCount(meta: MetaDto?, beforeSeason: Int): Int {
     return seasonMaxEpisode.values.sum()
 }
 
-internal fun buildEpisodeList(
+private data class PreparedEpisodeVideos(
+    val isAnime: Boolean,
+    val singleSeason: Int?,
+    val merged: List<VideoDto>,
+)
+
+private fun prepareEpisodeVideos(
     meta: MetaDto?,
-    media: MediaUrl,
-    includeSpecials: Boolean = false,
-    episodeOffset: Int = 0,
-): List<SEpisode> {
+    baseId: String,
+): PreparedEpisodeVideos {
     val rawVideos = meta?.videos.orEmpty()
     val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
         rawVideos.any { ANIME_EPISODE_ID.matches(it.id) }
@@ -276,8 +282,95 @@ internal fun buildEpisodeList(
             if (singleSeason != null && sourceSeason == 1) video.copy(season = singleSeason) else video
         }
     }
-    val repaired = repairCanonicalSeasonOneCoordinates(videos, isAnime, media.baseId, perSeasonEntry = singleSeason != null)
-    val merged = mergeEpisodeVideos(repaired)
+    val repaired = repairCanonicalSeasonOneCoordinates(videos, isAnime, baseId, perSeasonEntry = singleSeason != null)
+    return PreparedEpisodeVideos(
+        isAnime = isAnime,
+        singleSeason = singleSeason,
+        merged = mergeEpisodeVideos(repaired),
+    )
+}
+
+internal fun availableSeasons(
+    meta: MetaDto?,
+    includeSpecials: Boolean = false,
+): List<Int> {
+    val prepared = prepareEpisodeVideos(meta, meta?.id.orEmpty())
+    val regularSeasons = dropPlaceholderEpisodes(prepared.merged.filter { (it.season ?: 0) > 0 })
+        .mapNotNull { it.season }
+        .distinct()
+        .sorted()
+    val hasSpecials = includeSpecials &&
+        dropPlaceholderEpisodes(prepared.merged.filter { (it.season ?: 0) == 0 }).isNotEmpty()
+    return if (hasSpecials) regularSeasons + 0 else regularSeasons
+}
+
+internal fun initialCatalogFetchType(
+    normalizedType: String,
+    meta: MetaDto,
+    includeSpecials: Boolean,
+): FetchType {
+    if (normalizedType != "series") return FetchType.Episodes
+    if (meta.videos.isNullOrEmpty()) return FetchType.Seasons
+    val seasons = availableSeasons(meta, includeSpecials)
+    return if (!includeSpecials && seasons.size == 1 && seasons.first() > 0) {
+        FetchType.Episodes
+    } else {
+        FetchType.Seasons
+    }
+}
+
+internal fun buildSeasonList(
+    meta: MetaDto?,
+    episodeMedia: MediaUrl,
+    includeSpecials: Boolean = false,
+    fallbackThumbnail: String? = null,
+    fallbackBackground: String? = null,
+    fallbackDescription: String? = null,
+    fallbackGenre: String? = null,
+): List<SAnime> {
+    val seasons = availableSeasons(meta, includeSpecials)
+    if (seasons.isEmpty()) return emptyList()
+    val seasonDescription = metadataDescription(
+        meta?.description ?: fallbackDescription,
+        meta?.releaseInfo,
+        meta?.imdbRating,
+    )
+    val seasonGenre = meta?.genres?.takeIf { it.isNotEmpty() }?.joinToString() ?: fallbackGenre
+    val poster = meta?.poster ?: fallbackThumbnail
+    val backdrop = (meta?.background ?: meta?.poster) ?: fallbackBackground
+
+    return seasons.map { season ->
+        SAnime.create().apply {
+            title = if (season == 0) "Specials" else "Season $season"
+            url = mediaUrl(
+                episodeMedia.copy(
+                    season = season,
+                    episode = null,
+                    videoId = null,
+                    absoluteEpisode = null,
+                ),
+            )
+            season_number = season.toDouble()
+            fetch_type = FetchType.Episodes
+            thumbnail_url = poster
+            background_url = backdrop
+            description = seasonDescription
+            genre = seasonGenre
+        }
+    }
+}
+
+internal fun buildEpisodeList(
+    meta: MetaDto?,
+    media: MediaUrl,
+    includeSpecials: Boolean = false,
+    episodeOffset: Int = 0,
+    selectedSeason: Int? = null,
+): List<SEpisode> {
+    val prepared = prepareEpisodeVideos(meta, media.baseId)
+    val isAnime = prepared.isAnime
+    val singleSeason = prepared.singleSeason
+    val merged = prepared.merged
     val regular = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) != 0 })
     val numberings = episodeNumberings(regular, isAnime, media.baseId, perSeasonEntry = singleSeason != null)
         .map { numbering ->
@@ -312,57 +405,70 @@ internal fun buildEpisodeList(
         date_upload = parseReleaseDateMillis(video.released) ?: 0L
     }
 
-    val regularEpisodes = regular.mapIndexedNotNull { index, video ->
-        val numbering = numberings[index]
-        val number = numbering.display ?: return@mapIndexedNotNull null
-        val season = video.season ?: 0
-        val providerEpisode = video.episode ?: 0
-        // A verified series-absolute id is the canonical identity. In season 1 a conflicting
-        // provider episode coordinate must not replace it (e.g. kitsu:12:901 labelled as S1E2).
-        val episode = if (isAnime &&
-            season == 1 &&
-            numbering.absolute != null &&
-            numbering.absolute > 0 &&
-            providerEpisode != numbering.absolute
-        ) {
-            numbering.absolute
-        } else {
-            providerEpisode
-        }
-        val videoId = video.id.takeIf(String::isNotBlank)
-            ?: if (isAnime) {
-                numbering.absolute?.let { "${media.baseId}:$it" } ?: "${media.baseId}:$season:$episode"
+    val regularEpisodes = if (selectedSeason == 0) {
+        emptyList()
+    } else {
+        regular.mapIndexedNotNull { index, video ->
+            val season = video.season ?: 0
+            if (selectedSeason != null && season != selectedSeason) return@mapIndexedNotNull null
+            val numbering = numberings[index]
+            val number = numbering.display ?: return@mapIndexedNotNull null
+            val providerEpisode = video.episode ?: 0
+            // A verified series-absolute id is the canonical identity. In season 1 a conflicting
+            // provider episode coordinate must not replace it (e.g. kitsu:12:901 labelled as S1E2).
+            val episode = if (isAnime &&
+                season == 1 &&
+                numbering.absolute != null &&
+                numbering.absolute > 0 &&
+                providerEpisode != numbering.absolute
+            ) {
+                numbering.absolute
             } else {
-                "${media.baseId}:$season:$episode"
+                providerEpisode
             }
-        val title = episodeTitle(video, "Episode $number")
+            val videoId = video.id.takeIf(String::isNotBlank)
+                ?: if (isAnime) {
+                    numbering.absolute?.let { "${media.baseId}:$it" } ?: "${media.baseId}:$season:$episode"
+                } else {
+                    "${media.baseId}:$season:$episode"
+                }
+            val title = episodeTitle(video, "Episode $number")
 
-        // 16.17 display compatibility: include "Season N - Episode N - title" for anime while
-        // keeping canonical playback coordinates and verified absolute numbering unchanged.
-        val episodeName = if (isAnime) {
-            "Season $season - Episode $number - $title"
-        } else {
-            val displayEpisode = episode.takeIf { it > 0 } ?: number
-            "Season $season - Episode $displayEpisode - $title"
+            val episodeName = when {
+                selectedSeason != null -> {
+                    val displayEpisode = if (isAnime) number else episode.takeIf { it > 0 } ?: number
+                    "Episode $displayEpisode - $title"
+                }
+                isAnime -> "Season $season - Episode $number - $title"
+                else -> {
+                    val displayEpisode = episode.takeIf { it > 0 } ?: number
+                    "Season $season - Episode $displayEpisode - $title"
+                }
+            }
+
+            buildEpisode(video, number, season, episode, episodeName, videoId, numbering.absolute)
         }
-
-        buildEpisode(video, number, season, episode, episodeName, videoId, numbering.absolute)
     }
 
-    if (!includeSpecials) return regularEpisodes
+    if (selectedSeason != null && selectedSeason > 0) return regularEpisodes
+    if (selectedSeason == null && !includeSpecials) return regularEpisodes
 
     // Specials (season 0) are opt-in because metadata providers often include many OVAs/specials
     // that would interrupt the continuous anime numbering. When enabled, list them after regular
-    // episodes with their own season-0 playback coordinates.
+    // episodes (or on their own Specials page) with their own season-0 playback coordinates.
     val specials = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) == 0 })
-    val nextNumber = (regularEpisodes.maxOfOrNull { it.episode_number }?.toInt() ?: 0) + 1
+    val nextNumber = if (selectedSeason == 0) {
+        1
+    } else {
+        (regularEpisodes.maxOfOrNull { it.episode_number }?.toInt() ?: 0) + 1
+    }
     return regularEpisodes + specials.mapIndexed { index, video ->
         val season = 0
         val episode = video.episode?.takeIf { it > 0 } ?: (index + 1)
         val number = nextNumber + index
         val videoId = video.id.takeIf(String::isNotBlank) ?: "${media.baseId}:$season:$episode"
         val title = episodeTitle(video, "Special $episode")
-        val specialName = if (isAnime) {
+        val specialName = if (isAnime || selectedSeason == 0) {
             if (title == "Special $episode" || title.startsWith("Special ", ignoreCase = true)) {
                 title
             } else {

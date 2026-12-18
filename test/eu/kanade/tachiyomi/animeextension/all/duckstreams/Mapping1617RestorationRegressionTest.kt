@@ -59,7 +59,7 @@ class Mapping1617RestorationRegressionTest {
         val parsed = parseMediaUrl(first.url)!!
         val expected = expectedEpisode(parsed, first.episode_number)
 
-        assertEquals("Season 2 - Episode 15 - Clouds and Rain", first.name)
+        assertEquals("Episode 15 - Clouds and Rain", first.name)
         assertEquals(15F, first.episode_number)
         assertEquals(2, parsed.season)
         assertEquals(1, parsed.episode)
@@ -132,7 +132,7 @@ class Mapping1617RestorationRegressionTest {
         val expected = expectedEpisode(parsed, ep901.episode_number)
 
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
-        assertEquals("Season 21 - Episode 901 - Charging into the Enemy's Territory!", ep901.name)
+        assertEquals("Episode 901 - Charging into the Enemy's Territory!", ep901.name)
         assertEquals(901F, ep901.episode_number)
         assertEquals(21, parsed.season)
         assertEquals(10, parsed.episode)

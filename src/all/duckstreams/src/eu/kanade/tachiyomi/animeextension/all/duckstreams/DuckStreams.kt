@@ -34,6 +34,7 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.jsonInstance
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +46,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -56,6 +58,22 @@ import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
+
+internal fun parseStreamResponse(
+    responseText: String,
+    media: MediaUrl,
+    json: Json = jsonInstance,
+): List<StreamDto> = try {
+    responseText.parseAs<StreamResultDto>(json).streams
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    val reason = e.message ?: e::class.simpleName ?: "unknown error"
+    throw IllegalStateException(
+        "AIOStreams stream response parse failed for ${media.type}/${media.streamId}: $reason",
+        e,
+    )
+}
 
 @Suppress("unused")
 @keiyoushi.annotation.Source
@@ -480,16 +498,9 @@ abstract class DuckStreams :
             )
         }
 
-        var meta = getCanonicalMeta(media)
-            ?: throw IllegalStateException(
-                "Unable to verify metadata identity for ${media.describeIdentity()}. " +
-                    "Refusing to map episodes from an unverified provider entry.",
-            )
         // Make sure the provider metadata itself carries the requested canonical id/type before
         // any episode numbering happens.
-        mediaIdentityMismatch(media, meta)?.let { reason ->
-            throw IllegalStateException("Metadata identity validation failed for ${media.describeIdentity()}: $reason")
-        }
+        var meta = verifiedMetaOrThrow(media, getCanonicalMeta(media))
 
         var episodeMedia = media
         if (meta.needsAnimeNumbering(media)) {
@@ -601,6 +612,12 @@ abstract class DuckStreams :
         val streams = fetchStreams(addon, media)
         val requestId = media.streamId
         val expected = expectedEpisode(media)
+        if (streams.isEmpty()) {
+            throw IllegalStateException(
+                "The stream addon returned no streams for ${media.describeIdentity()} " +
+                    "(${expected.describe()}) streamId=$requestId. Provider response was empty, not a request failure.",
+            )
+        }
         val isMovie = media.type == "movie"
         val subtitleBaseUrl = subtitleBaseDirectory(addon.getTransportUrl())
         val candidates = streams.mapNotNull { stream ->
@@ -624,6 +641,7 @@ abstract class DuckStreams :
                     "hostEpisode=${episode.episode_number} streamId=$requestId raw=${streams.size} http=${stats.httpCount} " +
                     "http-dropped-filename-mismatch=${stats.httpMismatchDropped} " +
                     "http-explicit-mismatch=${stats.httpExplicitMismatchDropped} " +
+                    "http-unconfirmed=${stats.httpUnconfirmedDropped} " +
                     "http-dropped-pref=${stats.httpHiddenDropped} " +
                     "resolution-dropped=${stats.resolutionDropped} p2p-kept=${stats.p2pKept} " +
                     "p2p-dropped=${stats.p2pDropped} p2p-explicit-mismatch=${stats.p2pExplicitMismatchDropped} final=${unique.size}",
@@ -635,6 +653,7 @@ abstract class DuckStreams :
                 "No verified streams for ${media.describeIdentity()} " +
                     "(${expected.describe()}). Refusing to play a different episode. raw=${streams.size} http=${stats.httpCount} " +
                     "http-episode-mismatch=${stats.httpMismatchDropped} http-explicit-mismatch=${stats.httpExplicitMismatchDropped} " +
+                    "http-unconfirmed=${stats.httpUnconfirmedDropped} " +
                     "http-dropped-pref=${stats.httpHiddenDropped} resolution-dropped=${stats.resolutionDropped} " +
                     "p2p-kept=${stats.p2pKept} p2p-dropped=${stats.p2pDropped} " +
                     "p2p-explicit-mismatch=${stats.p2pExplicitMismatchDropped}",
@@ -839,21 +858,11 @@ abstract class DuckStreams :
             .set("User-Agent", "AIOStreams/DuckStreams")
             .build()
         val key = streamCacheKey(addon.getTransportUrl().toString(), media)
-        streamCache.get(key)?.let { return it.streams }
+        streamCache.get(key)?.let { return it }
 
-        val result: StreamResultDto = try {
+        val streams: List<StreamDto> = try {
             val responseText = fetchJsonString(url, streamHeaders)
-            try {
-                responseText.parseAs<StreamResultDto>()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val reason = e.message ?: e::class.simpleName ?: "unknown error"
-                throw IllegalStateException(
-                    "AIOStreams stream response parse failed for ${media.type}/${media.streamId}: $reason",
-                    e,
-                )
-            }
+            parseStreamResponse(responseText, media)
         } catch (e: CancellationException) {
             throw e
         } catch (e: IllegalStateException) {
@@ -865,8 +874,8 @@ abstract class DuckStreams :
                 e,
             )
         }
-        streamCache.put(key, result)
-        return result.streams
+        streamCache.put(key, streams)
+        return streams
     }
 
     private fun StreamDto.toCandidate(
@@ -947,7 +956,7 @@ abstract class DuckStreams :
             sizeBytes = sizeBytes,
             isTorrent = isTorrent,
             episodeMatch = episodeMatch,
-            httpEpisodeAccepted = isMovie || episodeStatus != EpisodeMatchStatus.MISMATCH,
+            httpEpisodeAccepted = acceptsAsHttpEpisode(expected, isMovie),
             episodeMismatch = episodeMismatch,
             fileIdx = streamData?.torrent?.fileIdx ?: fileIdx,
             languageKey = detectedLanguages.joinToString(",") { it.code },
@@ -1075,7 +1084,7 @@ abstract class DuckStreams :
     private val manifestCache = TtlCache<String, ResolvedManifest>(MANIFEST_CACHE_TTL_MS, 16)
     private val metaCache = TtlCache<String, MetaDto>(META_CACHE_TTL_MS, 64)
     private val catalogCache = TtlCache<String, CatalogListDto>(CATALOG_CACHE_TTL_MS, 64)
-    private val streamCache = TtlCache<String, StreamResultDto>(STREAM_CACHE_TTL_MS, 32)
+    private val streamCache = TtlCache<String, List<StreamDto>>(STREAM_CACHE_TTL_MS, 32)
     private val subtitleCache = TtlCache<String, List<Track>>(SUBTITLE_CACHE_TTL_MS, 128)
     private val manifestTestScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
 

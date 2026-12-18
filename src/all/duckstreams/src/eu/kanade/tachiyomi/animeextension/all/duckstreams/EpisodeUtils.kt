@@ -198,7 +198,19 @@ internal fun buildEpisodeList(
         val numbering = numberings[index]
         val number = numbering.display ?: return@mapIndexedNotNull null
         val season = video.season ?: 0
-        val episode = video.episode ?: 0
+        val providerEpisode = video.episode ?: 0
+        // A verified series-absolute id is the canonical identity. In season 1 a conflicting
+        // provider episode coordinate must not replace it (e.g. kitsu:12:901 labelled as S1E2).
+        val episode = if (isAnime &&
+            season == 1 &&
+            numbering.absolute != null &&
+            numbering.absolute > 0 &&
+            providerEpisode != numbering.absolute
+        ) {
+            numbering.absolute
+        } else {
+            providerEpisode
+        }
         val videoId = video.id.takeIf(String::isNotBlank)
             ?: if (isAnime) {
                 numbering.absolute?.let { "${media.baseId}:$it" } ?: "${media.baseId}:$season:$episode"
@@ -266,7 +278,13 @@ internal fun expectedEpisode(media: MediaUrl, episodeNumber: Float? = null): Exp
         id > 0 && (media.episode == null || id != media.episode)
     }
     val absolute = explicitAbsolute ?: legacyAbsolute
-    return ExpectedEpisode(absolute, media.season, media.episode ?: absolute)
+    // Keep provider season/episode coordinates for multi-season mappings such as S21E134
+    // (kitsu:12:1025), but a conflicting season-1 coordinate cannot overwrite the canonical
+    // series-absolute episode. This also repairs legacy URLs saved as e:1:2|v:kitsu:12:901.
+    val providerEpisode = media.episode?.takeIf { episode ->
+        absolute == null || media.season != 1 || episode == absolute
+    }
+    return ExpectedEpisode(absolute, media.season, providerEpisode ?: absolute)
 }
 
 private val METADATA_SEASON_PATTERNS = listOf(
@@ -352,7 +370,9 @@ internal fun StreamDto.episodeMatchStatus(expected: ExpectedEpisode): EpisodeMat
         if (looksLikePack()) return EpisodeMatchStatus.UNCONFIRMED
     }
     val names = episodeNames()
-    if (names.isEmpty()) return if (isTorrent) EpisodeMatchStatus.UNCONFIRMED else EpisodeMatchStatus.MATCH
+    // No release name means no episode was identified, whether the stream is HTTP or torrent.
+    // Playback selection requires an explicit MATCH; unlabelled streams are never silently trusted.
+    if (names.isEmpty()) return EpisodeMatchStatus.UNCONFIRMED
     val labelledNames = names.filter { it.hasEpisodeLabel() }
     if (labelledNames.isNotEmpty()) {
         return if (labelledNames.all { filenameMatchesEpisode(it, expected) }) {
@@ -373,8 +393,15 @@ internal fun StreamDto.matchesExpectedEpisode(expected: ExpectedEpisode): Boolea
 /** True only when a filename/selection explicitly names another episode. */
 internal fun StreamDto.explicitlyMismatchesEpisode(expected: ExpectedEpisode): Boolean = episodeMatchStatus(expected) == EpisodeMatchStatus.MISMATCH
 
-/** Retain HTTP results when their names do not identify an episode, but reject explicit mismatches. */
+/**
+ * Legacy prefilter that still admits unlabelled HTTP results. Playback uses
+ * [matchesExpectedEpisode]; this helper is kept only for callers that explicitly want to
+ * inspect explicit mismatches separately from unconfirmed names.
+ */
 internal fun StreamDto.matchesExpectedEpisodeOrUnlabelled(expected: ExpectedEpisode): Boolean = episodeMatchStatus(expected) != EpisodeMatchStatus.MISMATCH
+
+/** HTTP series playback requires an explicit episode match unless the request is a movie. */
+internal fun StreamDto.acceptsAsHttpEpisode(expected: ExpectedEpisode, isMovie: Boolean): Boolean = isMovie || episodeMatchStatus(expected) == EpisodeMatchStatus.MATCH
 
 private fun StreamDto.selectedFileNames(): List<String> = listOfNotNull(
     behaviorHints?.filename,

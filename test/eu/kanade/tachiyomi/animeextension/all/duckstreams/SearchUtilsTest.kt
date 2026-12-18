@@ -671,9 +671,13 @@ class SearchUtilsTest {
         assertFalse(filenameMatchesEpisode("One Piece - 1025.mkv", tvdbExpected))
         assertTrue(filenameMatchesEpisode("One Piece S21E134.mkv", tvdbExpected))
 
-        assertTrue(
+        assertFalse(
             StreamDto(url = "https://example.org/one-piece-episode.m3u8")
                 .matchesExpectedEpisode(tvdbExpected),
+        )
+        assertEquals(
+            EpisodeMatchStatus.UNCONFIRMED,
+            StreamDto(url = "https://example.org/one-piece-episode.m3u8").episodeMatchStatus(tvdbExpected),
         )
 
         val stream = StreamDto(

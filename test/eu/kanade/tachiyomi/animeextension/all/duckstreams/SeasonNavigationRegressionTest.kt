@@ -8,33 +8,57 @@ import org.junit.Test
 class SeasonNavigationRegressionTest {
 
     @Test
-    fun `initialCatalogFetchType marks movies Episodes and multi-season or unknown series Seasons`() {
+    fun `initialCatalogFetchType keeps seasons for tv shows and uses episodes for anime and movies`() {
         val movieMeta = MetaDto(id = "tt0133093", type = "movie", name = "The Matrix")
-        val unknownSeriesMeta = MetaDto(id = "tt1196946", type = "series", name = "The Mentalist")
-        val singleSeasonSeriesMeta = MetaDto(
-            id = "kitsu:50827",
+        val tvSeriesMeta = MetaDto(id = "tt1196946", type = "series", name = "The Mentalist")
+        val singleSeasonTvMeta = MetaDto(
+            id = "tt9999999",
             type = "series",
-            name = "The Ramparts of Ice Season 2",
-            videos = listOf(VideoDto(id = "kitsu:50827:1", season = 1, episode = 1, title = "Ep 1")),
+            name = "Short Drama",
+            videos = listOf(VideoDto(id = "tt9999999:1:1", season = 1, episode = 1, title = "Ep 1")),
         )
-        val singleSeasonWithSpecialsMeta = singleSeasonSeriesMeta.copy(
-            videos = singleSeasonSeriesMeta.videos.orEmpty() +
-                VideoDto(id = "kitsu:50827:0:1", season = 0, episode = 1, title = "OVA 1"),
+        val singleSeasonTvWithSpecialsMeta = singleSeasonTvMeta.copy(
+            videos = singleSeasonTvMeta.videos.orEmpty() +
+                VideoDto(id = "tt9999999:0:1", season = 0, episode = 1, title = "Special 1"),
+        )
+        val kitsuAnimeMeta = MetaDto(id = "kitsu:12", type = "series", name = "One Piece")
+        val typedAnimeMeta = MetaDto(id = "tt39123061", type = "anime", name = "The Ramparts of Ice")
+        val genreAnimeMeta = MetaDto(
+            id = "tt39123061",
+            type = "series",
+            name = "The Ramparts of Ice",
+            genres = listOf("Anime", "Drama"),
         )
 
         assertEquals(FetchType.Episodes, initialCatalogFetchType("movie", movieMeta, includeSpecials = false))
-        assertEquals(FetchType.Seasons, initialCatalogFetchType("series", unknownSeriesMeta, includeSpecials = false))
+        assertEquals(FetchType.Seasons, initialCatalogFetchType("series", tvSeriesMeta, includeSpecials = false))
         assertEquals(
             FetchType.Episodes,
-            initialCatalogFetchType("series", singleSeasonSeriesMeta, includeSpecials = false),
+            initialCatalogFetchType("series", singleSeasonTvMeta, includeSpecials = false),
         )
         assertEquals(
             FetchType.Seasons,
-            initialCatalogFetchType("series", singleSeasonSeriesMeta, includeSpecials = true),
+            initialCatalogFetchType("series", singleSeasonTvMeta, includeSpecials = true),
         )
         assertEquals(
             FetchType.Seasons,
-            initialCatalogFetchType("series", singleSeasonWithSpecialsMeta, includeSpecials = true),
+            initialCatalogFetchType("series", singleSeasonTvWithSpecialsMeta, includeSpecials = true),
+        )
+        assertEquals(
+            FetchType.Episodes,
+            initialCatalogFetchType("series", kitsuAnimeMeta, includeSpecials = false),
+        )
+        assertEquals(
+            FetchType.Episodes,
+            initialCatalogFetchType("series", kitsuAnimeMeta, includeSpecials = true),
+        )
+        assertEquals(
+            FetchType.Episodes,
+            initialCatalogFetchType("series", typedAnimeMeta, includeSpecials = true),
+        )
+        assertEquals(
+            FetchType.Episodes,
+            initialCatalogFetchType("series", genreAnimeMeta, includeSpecials = true),
         )
     }
 

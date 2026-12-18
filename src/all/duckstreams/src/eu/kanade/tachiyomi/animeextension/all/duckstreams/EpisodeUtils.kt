@@ -308,8 +308,14 @@ internal fun initialCatalogFetchType(
     normalizedType: String,
     meta: MetaDto,
     includeSpecials: Boolean,
+    metadataType: String = meta.type,
+    mediaId: String = meta.id,
 ): FetchType {
     if (normalizedType != "series") return FetchType.Episodes
+    val isAnime = metadataType.startsWith("anime", ignoreCase = true) ||
+        ANIME_ID_PREFIX.containsMatchIn(mediaId) ||
+        meta.isAnime()
+    if (isAnime) return FetchType.Episodes
     if (meta.videos.isNullOrEmpty()) return FetchType.Seasons
     val seasons = availableSeasons(meta, includeSpecials)
     return if (!includeSpecials && seasons.size == 1 && seasons.first() > 0) {

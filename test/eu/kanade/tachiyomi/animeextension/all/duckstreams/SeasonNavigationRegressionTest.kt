@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.all.duckstreams
 import eu.kanade.tachiyomi.animesource.model.FetchType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SeasonNavigationRegressionTest {
@@ -171,6 +172,61 @@ class SeasonNavigationRegressionTest {
     }
 
     @Test
+    fun `anime uses episode only labels while TV shows keep season prefixes`() {
+        val longAnimeMedia = MediaUrl(type = "series", metadataType = "anime", baseId = "tt9999998")
+        val longAnimeVideos = (1..100).map { index ->
+            val season = if (index <= 50) 1 else 2
+            val episode = if (index <= 50) index else index - 50
+            VideoDto(
+                id = "tt9999998:$season:$episode",
+                season = season,
+                episode = episode,
+                title = "Title $index",
+            )
+        }
+        val longAnimeMeta = MetaDto(
+            id = "tt9999998",
+            type = "anime",
+            name = "Long Anime",
+            genres = listOf("Anime"),
+            videos = longAnimeVideos,
+        )
+        val longAnimeEpisodes = buildEpisodeList(longAnimeMeta, longAnimeMedia)
+        assertEquals(100, longAnimeEpisodes.size)
+        assertEquals("Episode 1 - Title 1", longAnimeEpisodes.first().name)
+        assertEquals("Episode 51 - Title 51", longAnimeEpisodes[50].name)
+        assertEquals(listOf(1F, 51F), listOf(longAnimeEpisodes.first().episode_number, longAnimeEpisodes[50].episode_number))
+        assertTrue(longAnimeEpisodes.none { it.name.startsWith("Season ") })
+
+        val shortAnimeMedia = MediaUrl(type = "series", metadataType = "anime", baseId = "tt9999997")
+        val shortAnimeMeta = MetaDto(
+            id = "tt9999997",
+            type = "anime",
+            name = "Short Anime",
+            genres = listOf("Anime"),
+            videos = (1..99).map { index ->
+                VideoDto(id = "tt9999997:1:$index", season = 1, episode = index, title = "Title $index")
+            },
+        )
+        val shortAnimeEpisodes = buildEpisodeList(shortAnimeMeta, shortAnimeMedia)
+        assertEquals(99, shortAnimeEpisodes.size)
+        assertEquals("Episode 1 - Title 1", shortAnimeEpisodes.first().name)
+        assertTrue(shortAnimeEpisodes.none { it.name.startsWith("Season ") })
+
+        val tvMedia = MediaUrl(type = "series", metadataType = "series", baseId = "tt9999996")
+        val tvMeta = MetaDto(
+            id = "tt9999996",
+            type = "series",
+            name = "Long TV Show",
+            videos = longAnimeVideos.map { it.copy(id = it.id.replace("tt9999998", "tt9999996")) },
+        )
+        val tvEpisodes = buildEpisodeList(tvMeta, tvMedia)
+        assertEquals(100, tvEpisodes.size)
+        assertEquals("Season 1 - Episode 1 - Title 1", tvEpisodes.first().name)
+        assertEquals("Season 2 - Episode 1 - Title 51", tvEpisodes[50].name)
+    }
+
+    @Test
     fun `legacy episode list without selectedSeason keeps full flat behavior`() {
         val media = MediaUrl(type = "series", metadataType = "anime", baseId = "kitsu:50827")
         val meta = MetaDto(
@@ -184,6 +240,6 @@ class SeasonNavigationRegressionTest {
         )
 
         val flat = buildEpisodeList(meta, media, selectedSeason = null)
-        assertEquals("Season 2 - Episode 1 - Premiere", flat.single().name)
+        assertEquals("Episode 1 - Premiere", flat.single().name)
     }
 }

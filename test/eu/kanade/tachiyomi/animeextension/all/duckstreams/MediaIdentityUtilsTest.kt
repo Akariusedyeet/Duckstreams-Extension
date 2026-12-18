@@ -177,7 +177,7 @@ class MediaIdentityUtilsTest {
         val episodes = buildEpisodeList(onePieceKitsuMeta, media)
         val episode901 = episodes.single { it.episode_number.toInt() == 901 }
 
-        assertEquals("Season 1 - Episode 901 - Charging into the Enemy's Territory! Bakura Town - Where Officials Thrive!", episode901.name)
+        assertEquals("Episode 901 - Charging into the Enemy's Territory! Bakura Town - Where Officials Thrive!", episode901.name)
         val resolved = parseMediaUrl(episode901.url)!!
         assertEquals("kitsu:12", resolved.baseId)
         assertEquals("kitsu:12:901", resolved.videoId)
@@ -204,7 +204,7 @@ class MediaIdentityUtilsTest {
         val episodes = buildEpisodeList(overlordKitsuMeta, media)
         val episode1 = episodes.single { it.episode_number.toInt() == 1 }
 
-        assertEquals("Season 1 - Episode 1 - End and Beginning", episode1.name)
+        assertEquals("Episode 1 - End and Beginning", episode1.name)
         val resolved = parseMediaUrl(episode1.url)!!
         assertEquals("kitsu:9965:1", resolved.videoId)
         assertEquals(1, resolved.episode)

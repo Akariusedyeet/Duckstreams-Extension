@@ -8,7 +8,7 @@ plugins {
 
 yuzono {
     name = "DuckStreams"
-    versionCode = 37
+    versionCode = 39
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     torrent = true

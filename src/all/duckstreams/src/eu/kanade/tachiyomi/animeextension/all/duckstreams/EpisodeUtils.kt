@@ -445,7 +445,7 @@ internal fun buildEpisodeList(
                     val displayEpisode = if (isAnime) number else episode.takeIf { it > 0 } ?: number
                     "Episode $displayEpisode - $title"
                 }
-                isAnime -> "Season $season - Episode $number - $title"
+                isAnime -> if (title == "Episode $number") title else "Episode $number - $title"
                 else -> {
                     val displayEpisode = episode.takeIf { it > 0 } ?: number
                     "Season $season - Episode $displayEpisode - $title"

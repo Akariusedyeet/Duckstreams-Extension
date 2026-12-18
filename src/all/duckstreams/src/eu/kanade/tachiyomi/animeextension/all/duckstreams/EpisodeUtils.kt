@@ -337,13 +337,16 @@ internal fun buildEpisodeList(
             }
         val title = episodeTitle(video, "Episode $number")
 
-        // 16.17 display compatibility: include "Season N - Episode N - title" for anime while
-        // keeping canonical playback coordinates and verified absolute numbering unchanged.
-        val episodeName = if (isAnime) {
-            "Season $season - Episode $number - $title"
-        } else {
-            val displayEpisode = episode.takeIf { it > 0 } ?: number
-            "Season $season - Episode $displayEpisode - $title"
+        // Display formatting: TV shows keep "Season S - Episode E - Title" for season/episode
+        // dropdowns; anime show "Episode N - Title" only at 60+ regular episodes and plain titles
+        // below 60. Playback coordinates and verified absolute numbering stay unchanged.
+        val episodeName = when {
+            isAnime && regular.size >= 60 -> if (title == "Episode $number") title else "Episode $number - $title"
+            isAnime -> title
+            else -> {
+                val displayEpisode = episode.takeIf { it > 0 } ?: number
+                "Season $season - Episode $displayEpisode - $title"
+            }
         }
 
         buildEpisode(video, number, season, episode, episodeName, videoId, numbering.absolute)

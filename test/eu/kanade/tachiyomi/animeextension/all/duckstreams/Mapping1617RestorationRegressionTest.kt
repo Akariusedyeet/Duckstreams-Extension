@@ -59,7 +59,7 @@ class Mapping1617RestorationRegressionTest {
         val parsed = parseMediaUrl(first.url)!!
         val expected = expectedEpisode(parsed, first.episode_number)
 
-        assertEquals("Season 2 - Episode 15 - Clouds and Rain", first.name)
+        assertEquals("Clouds and Rain", first.name)
         assertEquals(15F, first.episode_number)
         assertEquals(2, parsed.season)
         assertEquals(1, parsed.episode)
@@ -132,7 +132,7 @@ class Mapping1617RestorationRegressionTest {
         val expected = expectedEpisode(parsed, ep901.episode_number)
 
         assertFalse(episodes.any { it.url.contains("tt0388629:0:") })
-        assertEquals("Season 21 - Episode 901 - Charging into the Enemy's Territory!", ep901.name)
+        assertEquals("Charging into the Enemy's Territory!", ep901.name)
         assertEquals(901F, ep901.episode_number)
         assertEquals(21, parsed.season)
         assertEquals(10, parsed.episode)
@@ -183,5 +183,43 @@ class Mapping1617RestorationRegressionTest {
         assertTrue("Show Season 01-12.mkv".looksLikePackLabel())
         assertTrue("Show Season 1~2.mkv".looksLikePackLabel())
         assertTrue("The Ramparts of Ice Season 2 - 01-12.mkv".looksLikePackLabel())
+    }
+
+    @Test
+    fun `tv shows keep season and episode labels while anime only show episode label at 60 plus episodes`() {
+        val longAnimeMedia = MediaUrl(type = "series", metadataType = "anime", baseId = "kitsu:12")
+        val longAnimeMeta = MetaDto(
+            id = "kitsu:12",
+            type = "anime",
+            name = "Long Anime",
+            genres = listOf("Anime"),
+            videos = (1..60).map { ep ->
+                VideoDto(id = "kitsu:12:$ep", season = 1, episode = ep, title = "Arc $ep")
+            },
+        )
+        val longAnimeEpisodes = buildEpisodeList(longAnimeMeta, longAnimeMedia)
+        assertEquals("Episode 1 - Arc 1", longAnimeEpisodes.first().name)
+        assertEquals("Episode 60 - Arc 60", longAnimeEpisodes.last().name)
+
+        val shortAnimeMeta = longAnimeMeta.copy(videos = longAnimeMeta.videos.orEmpty().take(59))
+        val shortAnimeEpisodes = buildEpisodeList(shortAnimeMeta, longAnimeMedia)
+        assertEquals("Arc 1", shortAnimeEpisodes.first().name)
+        assertEquals("Arc 59", shortAnimeEpisodes.last().name)
+
+        val tvMedia = MediaUrl(type = "series", metadataType = "series", baseId = "tt1196946")
+        val tvMeta = MetaDto(
+            id = "tt1196946",
+            type = "series",
+            name = "The Mentalist",
+            videos = listOf(
+                VideoDto(id = "tt1196946:1:1", season = 1, episode = 1, title = "Pilot"),
+                VideoDto(id = "tt1196946:2:1", season = 2, episode = 1, title = "Redemption"),
+            ),
+        )
+        val tvEpisodes = buildEpisodeList(tvMeta, tvMedia)
+        assertEquals(
+            listOf("Season 1 - Episode 1 - Pilot", "Season 2 - Episode 1 - Redemption"),
+            tvEpisodes.map { it.name },
+        )
     }
 }

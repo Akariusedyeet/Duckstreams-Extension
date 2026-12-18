@@ -459,7 +459,13 @@ abstract class DuckStreams :
             background_url = background ?: poster
             genre = genres?.takeIf { it.isNotEmpty() }?.joinToString()
             description = metadataDescription(description, releaseInfo, imdbRating)
-            fetch_type = initialCatalogFetchType(normalizedType, this@toCatalogAnime, preferences.showSpecials)
+            fetch_type = initialCatalogFetchType(
+                normalizedType = normalizedType,
+                meta = this@toCatalogAnime,
+                includeSpecials = preferences.showSpecials,
+                metadataType = metadataType,
+                mediaId = mediaId,
+            )
         }
     }
 

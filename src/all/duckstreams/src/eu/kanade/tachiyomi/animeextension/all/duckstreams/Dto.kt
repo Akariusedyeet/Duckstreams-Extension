@@ -12,12 +12,14 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.apache.commons.text.StringSubstitutor
@@ -45,6 +47,32 @@ class ObjectToListSerializer<T : Any>(
     }
 }
 
+/**
+ * Providers return aliases either as plain strings or as localized objects such as
+ * `{"language": "heb", "name": "..."}`. Normalize both shapes to alias labels so one
+ * provider's alias shape cannot fail the whole catalog/metadata decode.
+ */
+object AliasListSerializer : JsonTransformingSerializer<List<String>>(ListSerializer(String.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        val items = when (element) {
+            JsonNull -> return JsonArray(emptyList())
+            is JsonArray -> element
+            else -> JsonArray(listOf(element))
+        }
+        return JsonArray(items.mapNotNull(::aliasLabel).map(::JsonPrimitive))
+    }
+
+    private fun aliasLabel(element: JsonElement): String? = when (element) {
+        is JsonPrimitive -> element.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+        is JsonObject -> ALIAS_LABEL_FIELDS.firstNotNullOfOrNull { field ->
+            (element[field] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+        }
+        else -> null
+    }
+
+    private val ALIAS_LABEL_FIELDS = listOf("name", "title", "label")
+}
+
 @Serializable
 data class MetaDto(
     val id: String = "",
@@ -53,6 +81,7 @@ data class MetaDto(
     val imdbIdSnake: String? = null,
     val type: String = "",
     val name: String = "",
+    @Serializable(with = AliasListSerializer::class)
     val aliases: List<String>? = null,
     val poster: String? = null,
     val background: String? = null,

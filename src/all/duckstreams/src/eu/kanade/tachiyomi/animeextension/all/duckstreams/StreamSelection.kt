@@ -30,6 +30,7 @@ internal data class StreamFilterOptions(
 internal data class StreamFilterStats(
     val httpCount: Int = 0,
     val httpMismatchDropped: Int = 0,
+    val httpUnconfirmedDropped: Int = 0,
     val httpHiddenDropped: Int = 0,
     val resolutionDropped: Int = 0,
     val p2pKept: Int = 0,
@@ -54,6 +55,7 @@ internal fun filterStreamCandidates(
 ): FilteredStreamCandidates {
     var httpCount = 0
     var httpMismatchDropped = 0
+    var httpUnconfirmedDropped = 0
     var httpHiddenDropped = 0
     var resolutionDropped = 0
     var p2pKept = 0
@@ -73,9 +75,13 @@ internal fun filterStreamCandidates(
             !candidate.isTorrent && tooLowResolution -> {
                 resolutionDropped++
             }
-            !candidate.isTorrent && (candidate.episodeMismatch || (!options.isMovie && !candidate.httpEpisodeAccepted)) -> {
+            !candidate.isTorrent && candidate.episodeMismatch -> {
                 httpMismatchDropped++
-                if (candidate.episodeMismatch) httpExplicitMismatchDropped++
+                httpExplicitMismatchDropped++
+            }
+            !candidate.isTorrent && (!options.isMovie && !candidate.httpEpisodeAccepted) -> {
+                httpMismatchDropped++
+                httpUnconfirmedDropped++
             }
             !candidate.isTorrent -> {
                 httpCount++
@@ -104,6 +110,7 @@ internal fun filterStreamCandidates(
         stats = StreamFilterStats(
             httpCount = httpCount,
             httpMismatchDropped = httpMismatchDropped,
+            httpUnconfirmedDropped = httpUnconfirmedDropped,
             httpHiddenDropped = httpHiddenDropped,
             resolutionDropped = resolutionDropped,
             p2pKept = p2pKept,

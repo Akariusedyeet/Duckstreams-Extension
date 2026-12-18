@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.CatalogDto
 import eu.kanade.tachiyomi.animesource.model.Video
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -72,6 +74,41 @@ class MediaIdentityUtilsTest {
         // An explicit host Type filter for movies still overrides the default tie-break.
         val movieFirst = rankSearchCandidates(listOf(movie, series), "The Mentalist", preferredType = "movie")
         assertEquals(listOf("movie", "series"), movieFirst.map { it.media.type })
+    }
+
+    @Test
+    fun `live The Mentalist search series payload with object aliases decodes and outranks the movie`() {
+        // Live AIOMetadata search.series/search.movie response shapes for "The Mentalist".
+        val json = Json { ignoreUnknownKeys = true }
+        val seriesPayload = json.decodeFromString<CatalogListDto>(
+            """{"metas":[
+                {"id":"tt1196946","type":"series","name":"The Mentalist","releaseInfo":"2008-2015","genres":["Drama","Crime"],
+                 "aliases":[{"language":"heb","name":"\u05d4\u05de\u05e0\u05d8\u05dc\u05d9\u05e1\u05d8"},{"language":"fra","name":"Le mentaliste"}]},
+                {"id":"tt27712361","type":"series","name":"Mentalist","releaseInfo":"2023","aliases":[{"language":"eng","name":"The Mentalist"}]},
+                {"id":"tvdb:431052","type":"series","name":"The Mentalist (KR)","aliases":[]}
+            ]}""",
+        )
+        val moviePayload = json.decodeFromString<CatalogListDto>(
+            """{"metas":[{"id":"tt2111458","type":"movie","name":"The Mentalist","releaseInfo":"2011"}]}""",
+        )
+
+        val seriesMetas = seriesPayload.metas.orEmpty()
+        assertEquals(listOf("tt1196946", "tt27712361", "tvdb:431052"), seriesMetas.map { it.id })
+        assertEquals(listOf("\u05d4\u05de\u05e0\u05d8\u05dc\u05d9\u05e1\u05d8", "Le mentaliste"), seriesMetas.first().aliases)
+        assertTrue(seriesMetas.first().matchesDiscoveryTitle("Le mentaliste"))
+
+        val seriesCandidates = seriesMetas.mapNotNull { meta ->
+            val type = normalizeCatalogMediaType(meta.type) ?: return@mapNotNull null
+            SearchMediaCandidate(meta.name, MediaUrl(type, meta.type, meta.id), meta.releaseYear())
+        }
+        val movieCandidates = moviePayload.metas.orEmpty().map { meta ->
+            SearchMediaCandidate(meta.name, MediaUrl("movie", meta.type, meta.id), meta.releaseYear())
+        }
+        val all = seriesCandidates + movieCandidates
+        val selected = selectExactMediaCandidate(all, "The Mentalist")
+        assertEquals("series", selected?.media?.type)
+        assertEquals("tt1196946", selected?.media?.baseId)
+        assertEquals("tt2111458", selectExactMediaCandidate(all, "The Mentalist", requiredType = "movie")?.media?.baseId)
     }
 
     @Test

@@ -33,19 +33,31 @@ internal fun CatalogDto.validatedMediaType(metadataType: String?): String? = rec
 internal fun metadataIdMatches(media: MediaUrl, meta: MetaDto): Boolean {
     val requestedId = media.baseId.trim()
     val metaId = meta.id.trim()
-    return metaId.isEmpty() ||
-        metaId.equals(requestedId, ignoreCase = true) ||
+    if (requestedId.isEmpty() || metaId.isEmpty()) return false
+    return metaId.equals(requestedId, ignoreCase = true) ||
         (media.type == "movie" && normalizeImdbId(metaId) != null && normalizeImdbId(metaId) == normalizeImdbId(requestedId))
 }
 
 /** Returns null when [meta] preserves the requested canonical id and media type. */
 internal fun mediaIdentityMismatch(media: MediaUrl, meta: MetaDto): String? {
-    if (!metadataIdMatches(media, meta)) return "metadata id ${meta.id} does not match ${media.baseId}"
+    if (!metadataIdMatches(media, meta)) return "metadata id ${meta.id.ifBlank { "blank" }} does not match ${media.baseId}"
 
     val metaType = normalizeCatalogMediaType(meta.type)
         ?: return "metadata has no recognized media type (${meta.type.ifBlank { "blank" }})"
     if (metaType != media.type) return "metadata type $metaType does not match requested ${media.type}"
     return null
+}
+
+/** Returns verified metadata or throws a clear failure when identity cannot be established. */
+internal fun verifiedMetaOrThrow(media: MediaUrl, meta: MetaDto?): MetaDto {
+    val verified = meta ?: throw IllegalStateException(
+        "Unable to verify metadata identity for ${media.describeIdentity()}. " +
+            "Refusing to map episodes from an unverified provider entry.",
+    )
+    mediaIdentityMismatch(media, verified)?.let { reason ->
+        throw IllegalStateException("Metadata identity validation failed for ${media.describeIdentity()}: $reason")
+    }
+    return verified
 }
 
 internal fun MetaDto.matchesDiscoveryTitle(title: String): Boolean {

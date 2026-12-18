@@ -8,12 +8,21 @@ internal fun String.looksLikePackLabel(): Boolean {
     val label = withoutReleaseYearRanges()
     return PACK_BATCH_MARKER.containsMatchIn(label) ||
         PACK_SEASON_ONLY.containsMatchIn(label) ||
-        PACK_EPISODE_RANGE.containsMatchIn(label)
+        hasEpisodeRange(label)
 }
 
 /** True for a single explicit `SxxEyy` episode label (and not an episode range). */
 internal fun String.hasExplicitSingleEpisode(): Boolean = EXPLICIT_EPISODE_LABEL.containsMatchIn(this) &&
-    !withoutReleaseYearRanges().let(PACK_EPISODE_RANGE::containsMatchIn)
+    !hasEpisodeRange(withoutReleaseYearRanges())
+
+private fun hasEpisodeRange(label: String): Boolean = PACK_EPISODE_RANGE.findAll(label).any { match ->
+    val isPlainNumericPair = match.value.first().isDigit()
+    val isSeasonDashSingleEpisode = isPlainNumericPair &&
+        SEASON_DASH_EPISODE_SEPARATOR.matches(match.value) &&
+        SEASON_PREFIX_BEFORE_NUMBER.containsMatchIn(label.substring(0, match.range.first)) &&
+        !TRAILING_RANGE_CONTINUATION.containsMatchIn(label.substring(match.range.last + 1))
+    !isSeasonDashSingleEpisode
+}
 
 internal fun isPackReleaseFilename(name: String): Boolean = name.looksLikePackLabel()
 
@@ -21,6 +30,9 @@ internal fun isPackReleaseFilename(name: String): Boolean = name.looksLikePackLa
 internal fun String.withoutReleaseYearRanges(): String = RELEASE_YEAR_RANGE.replace(this, " ")
 
 private val RELEASE_YEAR_RANGE = Regex("(?i)\\b(?:19|20)\\d{2}\\s*[-~]\\s*(?:19|20)\\d{2}\\b")
+private val SEASON_DASH_EPISODE_SEPARATOR = Regex("\\d+\\s+-\\s+\\d+")
+private val SEASON_PREFIX_BEFORE_NUMBER = Regex("(?i)\\bseason\\s+$")
+private val TRAILING_RANGE_CONTINUATION = Regex("^\\s*[-~]\\s*\\d")
 private val PACK_BATCH_MARKER = Regex("(?i)\\b(?:batch|complete|season\\s*pack|full\\s*season)\\b")
 private val PACK_SEASON_ONLY = Regex(
     "(?i)\\bS\\d{1,2}\\b" +

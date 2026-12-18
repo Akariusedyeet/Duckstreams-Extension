@@ -263,10 +263,14 @@ class HttpStreamMatchingRegressionTest {
         )
 
         assertEquals(
-            listOf("https://cdn.example/valid-desc.mkv", "https://debrid.example/valid-debrid.mkv"),
+            listOf(
+                "https://cdn.example/valid-desc.mkv",
+                "https://debrid.example/valid-debrid.mkv",
+                "https://cdn.example/year-only.mkv",
+            ),
             filtered.candidates.map { it.video.videoUrl },
         )
         assertEquals(1, filtered.stats.httpExplicitMismatchDropped)
-        assertEquals(2, filtered.stats.httpUnconfirmedDropped)
+        assertEquals(1, filtered.stats.httpUnconfirmedDropped)
     }
 }

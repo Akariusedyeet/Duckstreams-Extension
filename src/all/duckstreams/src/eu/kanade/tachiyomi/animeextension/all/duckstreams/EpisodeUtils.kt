@@ -337,13 +337,10 @@ internal fun buildEpisodeList(
             }
         val title = episodeTitle(video, "Episode $number")
 
-        // AnymeX derives its season selector from "Season N" in the episode title. Keep that only
-        // for live-action TV/movies; anime (including OVAs) stays one continuous numbered list with
-        // only the episode dropdown so season-based metadata is not split or mismatched. AnymeX
-        // still needs the episode number in the title for its parser, so use "Episode N - title"
-        // without the season prefix.
+        // 16.17 display compatibility: include "Season N - Episode N - title" for anime while
+        // keeping canonical playback coordinates and verified absolute numbering unchanged.
         val episodeName = if (isAnime) {
-            if (title == "Episode $number") title else "Episode $number - $title"
+            "Season $season - Episode $number - $title"
         } else {
             val displayEpisode = episode.takeIf { it > 0 } ?: number
             "Season $season - Episode $displayEpisode - $title"
@@ -382,6 +379,7 @@ internal data class ExpectedEpisode(
     val absolute: Int?,
     val season: Int?,
     val episode: Int?,
+    val acceptsSeasonOneAlias: Boolean = false,
 )
 
 @Suppress("UNUSED_PARAMETER")
@@ -392,9 +390,8 @@ internal fun expectedEpisode(media: MediaUrl, episodeNumber: Float? = null): Exp
     // kitsu:12:1025 on S21E134). Per-season entries such as kitsu:12268:1 are left local, and the
     // host's display number is never promoted to a verified absolute episode hint.
     val legacyMatch = media.videoId?.let(ANIME_EPISODE_ID::matchEntire)
-    val legacyAbsolute = legacyMatch?.groupValues?.get(1)?.toIntOrNull()?.takeIf { id ->
-        id > 0 && (media.episode == null || id != media.episode)
-    }
+    val legacyIdNumber = legacyMatch?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+    val legacyAbsolute = legacyIdNumber?.takeIf { media.episode == null || it != media.episode }
     val absolute = explicitAbsolute ?: legacyAbsolute
     // Keep provider season/episode coordinates for multi-season mappings such as S21E134
     // (kitsu:12:1025), but a conflicting season-1 coordinate cannot overwrite the canonical
@@ -402,7 +399,21 @@ internal fun expectedEpisode(media: MediaUrl, episodeNumber: Float? = null): Exp
     val providerEpisode = media.episode?.takeIf { episode ->
         absolute == null || media.season != 1 || episode == absolute
     }
-    return ExpectedEpisode(absolute, media.season, providerEpisode ?: absolute)
+    // Separate per-season Kitsu entries (e.g. kitsu:50827:1 for Ramparts of Ice Season 2) are
+    // displayed as season > 1 but indexed by the provider under local season 1 (ep 1..N). Allow
+    // matching both displayed season labels (S02E01) and provider-local labels (S01E01, Ep 01, - 01)
+    // without fabricating an absolute episode number.
+    val acceptsSeasonOneAlias = absolute == null &&
+        media.season != null &&
+        media.season > 1 &&
+        media.episode != null &&
+        legacyIdNumber == media.episode
+    return ExpectedEpisode(
+        absolute = absolute,
+        season = media.season,
+        episode = providerEpisode ?: absolute,
+        acceptsSeasonOneAlias = acceptsSeasonOneAlias,
+    )
 }
 
 private val METADATA_SEASON_PATTERNS = listOf(
@@ -541,8 +552,24 @@ internal fun StreamDto.explicitlyMismatchesEpisode(expected: ExpectedEpisode): B
  */
 internal fun StreamDto.matchesExpectedEpisodeOrUnlabelled(expected: ExpectedEpisode): Boolean = episodeMatchStatus(expected) != EpisodeMatchStatus.MISMATCH
 
-/** HTTP series playback requires an explicit episode match unless the request is a movie. */
-internal fun StreamDto.acceptsAsHttpEpisode(expected: ExpectedEpisode, isMovie: Boolean): Boolean = isMovie || episodeMatchStatus(expected) == EpisodeMatchStatus.MATCH
+/**
+ * Accepts HTTP streams when they are movies, explicitly match [expected], or are unlabelled
+ * non-pack HTTP streams (16.17 fallback). Explicit mismatches and unsplit season packs remain
+ * rejected.
+ */
+internal fun StreamDto.acceptsAsHttpEpisode(expected: ExpectedEpisode, isMovie: Boolean): Boolean {
+    if (isMovie) return true
+    return when (episodeMatchStatus(expected)) {
+        EpisodeMatchStatus.MATCH -> true
+        EpisodeMatchStatus.MISMATCH -> false
+        EpisodeMatchStatus.UNCONFIRMED -> !hasUnverifiedPackLabel()
+    }
+}
+
+private fun StreamDto.hasUnverifiedPackLabel(): Boolean {
+    if (looksLikePack()) return true
+    return fallbackEpisodeNames().any { it.sanitizeEpisodeText().looksLikePackLabel() }
+}
 
 private fun StreamDto.selectedFileNames(): List<String> = listOfNotNull(
     behaviorHints?.filename,
@@ -618,6 +645,13 @@ private fun String.hasEpisodeLabel(): Boolean {
         DASH_EPISODE_LABEL.containsMatchIn(label)
 }
 
+private fun matchesExpectedSeason(season: Int?, expected: ExpectedEpisode): Boolean = season == expected.season || (expected.acceptsSeasonOneAlias && season == 1)
+
+private fun matchesSeasonEpisodePair(season: Int?, episode: Int?, expected: ExpectedEpisode): Boolean {
+    if (matchesExpectedSeason(season, expected) && episode == expected.episode) return true
+    return expected.absolute != null && season == 1 && episode == expected.absolute
+}
+
 internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Boolean {
     val label = name.sanitizeEpisodeText()
     if (label.looksLikePackLabel()) return false
@@ -625,15 +659,18 @@ internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Bo
     val seasonEpisodes = SXXEYY.findAll(label).toList()
     if (seasonEpisodes.isNotEmpty()) {
         return seasonEpisodes.any { match ->
-            match.groupValues[1].toIntOrNull() == expected.season &&
-                match.groupValues[2].toIntOrNull() == expected.episode
+            matchesSeasonEpisodePair(
+                match.groupValues[1].toIntOrNull(),
+                match.groupValues[2].toIntOrNull(),
+                expected,
+            )
         }
     }
 
     val xEpisodes = X_STYLE.findAll(label).toList()
     if (xEpisodes.isNotEmpty()) {
         return xEpisodes.any { match ->
-            match.groupValues[1].toIntOrNull() == expected.season &&
+            matchesExpectedSeason(match.groupValues[1].toIntOrNull(), expected) &&
                 match.groupValues[2].toIntOrNull() == expected.episode
         }
     }
@@ -641,7 +678,7 @@ internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Bo
     val wordEpisodes = SEASON_EPISODE_WORDS.findAll(label).toList()
     if (wordEpisodes.isNotEmpty()) {
         return wordEpisodes.any { match ->
-            match.groupValues[1].toIntOrNull() == expected.season &&
+            matchesExpectedSeason(match.groupValues[1].toIntOrNull(), expected) &&
                 match.groupValues[2].toIntOrNull() == expected.episode
         }
     }
@@ -649,7 +686,7 @@ internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Bo
     val separatedEpisodes = SEASON_SEPARATED_EPISODE.findAll(label).toList()
     if (separatedEpisodes.isNotEmpty()) {
         return separatedEpisodes.any { match ->
-            match.groupValues[1].toIntOrNull() == expected.season &&
+            matchesExpectedSeason(match.groupValues[1].toIntOrNull(), expected) &&
                 match.groupValues[2].toIntOrNull() == expected.episode
         }
     }
@@ -670,10 +707,10 @@ internal fun filenameMatchesEpisode(name: String, expected: ExpectedEpisode): Bo
     // SxxEyy markers above remain authoritative.
     if (expected.absolute != null && expected.absolute in numbers) return true
     if (seasonMarkers.isNotEmpty()) {
-        if (expected.season != null && expected.season !in seasonMarkers) return false
+        if (expected.season != null && seasonMarkers.none { matchesExpectedSeason(it, expected) }) return false
         return expected.episode?.let { it in numbers } == true
     }
-    if (expected.season != null && expected.season > 1) return false
+    if (expected.season != null && expected.season > 1 && !expected.acceptsSeasonOneAlias) return false
     return expected.episode?.let { it in numbers } == true
 }
 

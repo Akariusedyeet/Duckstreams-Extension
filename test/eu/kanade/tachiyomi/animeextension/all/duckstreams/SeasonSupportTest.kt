@@ -74,7 +74,7 @@ class SeasonSupportTest {
     }
 
     @Test
-    fun `MetaDto uses Seasons for series, Episodes for movies, and parses seasonPosters`() {
+    fun `defaultFetchTypeForMediaType uses Seasons for series and Episodes for movies or seasons`() {
         val raw = """
             {
               "id": "tt1655610",
@@ -90,10 +90,12 @@ class SeasonSupportTest {
         """.trimIndent()
 
         val seriesMeta = json.decodeFromString<MetaDto>(raw)
-        assertEquals(FetchType.Seasons, seriesMeta.toSAnime().fetch_type)
+        assertEquals(FetchType.Seasons, defaultFetchTypeForMediaType(seriesMeta.type))
+        assertEquals(FetchType.Episodes, defaultFetchTypeForMediaType(seriesMeta.type, hasSeason = true))
         assertEquals("https://example.com/s2.jpg", seriesMeta.appExtras?.seasonPosters?.get("2"))
 
         val movieMeta = MetaDto(id = "tt0133093", type = "movie", name = "The Matrix")
-        assertEquals(FetchType.Episodes, movieMeta.toSAnime().fetch_type)
+        assertEquals(FetchType.Episodes, defaultFetchTypeForMediaType(movieMeta.type))
+        assertEquals(FetchType.Seasons, defaultFetchTypeForMediaType("anime.series"))
     }
 }

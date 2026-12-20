@@ -73,6 +73,11 @@ object AliasListSerializer : JsonTransformingSerializer<List<String>>(ListSerial
     private val ALIAS_LABEL_FIELDS = listOf("name", "title", "label")
 }
 
+internal fun defaultFetchTypeForMediaType(type: String, hasSeason: Boolean = false): FetchType {
+    val normalized = normalizeCatalogMediaType(type) ?: type
+    return if (normalized == "series" && !hasSeason) FetchType.Seasons else FetchType.Episodes
+}
+
 @Serializable
 data class AppExtrasDto(
     val seasonPosters: Map<String, String>? = null,
@@ -124,7 +129,7 @@ data class MetaDto(
             }
         }
 
-        fetch_type = if (normalizedType == "series") FetchType.Seasons else FetchType.Episodes
+        fetch_type = defaultFetchTypeForMediaType(type)
     }
 }
 

@@ -459,7 +459,7 @@ abstract class DuckStreams :
             background_url = background ?: poster
             genre = genres?.takeIf { it.isNotEmpty() }?.joinToString()
             description = metadataDescription(description, releaseInfo, imdbRating)
-            fetch_type = if (normalizedType == "series") FetchType.Seasons else FetchType.Episodes
+            fetch_type = defaultFetchTypeForMediaType(normalizedType)
         }
     }
 
@@ -534,7 +534,7 @@ abstract class DuckStreams :
         (seasonPoster ?: meta.poster)?.let { thumbnail_url = it }
         (meta.background ?: meta.poster)?.let { background_url = it }
         season_number = media.season?.toDouble() ?: season_number
-        fetch_type = if (media.type == "series" && media.season == null) FetchType.Seasons else FetchType.Episodes
+        fetch_type = defaultFetchTypeForMediaType(media.type, hasSeason = media.season != null)
     }
 
     private fun buildSeasonList(

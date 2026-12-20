@@ -74,6 +74,11 @@ object AliasListSerializer : JsonTransformingSerializer<List<String>>(ListSerial
 }
 
 @Serializable
+data class AppExtrasDto(
+    val seasonPosters: Map<String, String>? = null,
+)
+
+@Serializable
 data class MetaDto(
     val id: String = "",
     val imdbId: String? = null,
@@ -95,12 +100,15 @@ data class MetaDto(
     val releaseInfo: String? = null,
     val imdbRating: JsonElement? = null,
 
-    // Episodes
+    // Episodes & Seasons
     val videos: List<VideoDto>? = null,
+    @SerialName("app_extras")
+    val appExtras: AppExtrasDto? = null,
 ) {
     fun toSAnime(): SAnime = SAnime.create().apply {
+        val normalizedType = normalizeCatalogMediaType(type) ?: type
         title = name
-        url = mediaUrl(MediaUrl(normalizeCatalogMediaType(type) ?: type, type, id))
+        url = mediaUrl(MediaUrl(normalizedType, type, id))
         thumbnail_url = poster
         background_url = background ?: poster
 
@@ -116,7 +124,7 @@ data class MetaDto(
             }
         }
 
-        fetch_type = FetchType.Episodes
+        fetch_type = if (normalizedType == "series") FetchType.Seasons else FetchType.Episodes
     }
 }
 

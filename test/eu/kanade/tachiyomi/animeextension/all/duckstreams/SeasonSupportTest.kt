@@ -98,4 +98,31 @@ class SeasonSupportTest {
         assertEquals(FetchType.Episodes, defaultFetchTypeForMediaType(movieMeta.type))
         assertEquals(FetchType.Seasons, defaultFetchTypeForMediaType("anime.series"))
     }
+
+    @Test
+    fun `resolvedAuthor and resolvedStatus handle writer, networks, and Ended or Continuing`() {
+        val endedWithWriter = MetaDto(
+            id = "tt9522300",
+            type = "series",
+            name = "Kaguya-sama: Love Is War",
+            director = emptyList(),
+            writer = listOf("Aka Akasaka"),
+            networks = listOf("Tokyo MX"),
+            status = "Ended",
+            releaseInfo = "2019-2022",
+        )
+        assertEquals("Aka Akasaka", endedWithWriter.resolvedAuthor())
+        assertEquals(eu.kanade.tachiyomi.animesource.model.SAnime.COMPLETED, endedWithWriter.resolvedStatus())
+
+        val ongoingWithNetwork = MetaDto(
+            id = "tt1234567",
+            type = "series",
+            name = "Ongoing Show",
+            networks = listOf("TV Tokyo"),
+            status = "Continuing",
+            releaseInfo = "2024-",
+        )
+        assertEquals("TV Tokyo", ongoingWithNetwork.resolvedAuthor())
+        assertEquals(eu.kanade.tachiyomi.animesource.model.SAnime.ONGOING, ongoingWithNetwork.resolvedStatus())
+    }
 }

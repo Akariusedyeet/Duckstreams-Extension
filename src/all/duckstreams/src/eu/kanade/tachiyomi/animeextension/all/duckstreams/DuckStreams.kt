@@ -530,6 +530,9 @@ abstract class DuckStreams :
         }
         description = metadataDescription(meta.description ?: description, meta.releaseInfo, meta.imdbRating)
         meta.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
+        meta.resolvedAuthor()?.let { author = it }
+        meta.cast?.takeIf { it.isNotEmpty() }?.take(5)?.joinToString()?.let { artist = it }
+        meta.resolvedStatus().takeIf { it != SAnime.UNKNOWN }?.let { status = it }
         val seasonPoster = media.season?.let { meta.appExtras?.seasonPosters?.get(it.toString()) }
         (seasonPoster ?: meta.poster)?.let { thumbnail_url = it }
         (meta.background ?: meta.poster)?.let { background_url = it }
@@ -551,6 +554,9 @@ abstract class DuckStreams :
                 thumbnail_url = meta.appExtras?.seasonPosters?.get(season.toString()) ?: meta.poster
                 background_url = meta.background ?: meta.poster
                 genre = meta.genres?.takeIf { it.isNotEmpty() }?.joinToString()
+                author = meta.resolvedAuthor()
+                artist = meta.cast?.take(5)?.joinToString()?.takeIf(String::isNotBlank)
+                status = meta.resolvedStatus()
                 description = metadataDescription(meta.description, meta.releaseInfo, meta.imdbRating)
                 season_number = season.toDouble()
                 fetch_type = FetchType.Episodes
@@ -729,7 +735,7 @@ abstract class DuckStreams :
                 "No episodes found for ${episodeMedia.describeIdentity()}. " +
                     "Refusing to guess an episode mapping.",
             )
-        }
+        }.reversed()
     }
 
     private suspend fun seriesMeta(type: String, baseId: String): MetaDto? = getMeta(metadataManifestUrl(), type, baseId)

@@ -89,6 +89,8 @@ data class MetaDto(
     val imdbId: String? = null,
     @SerialName("imdb_id")
     val imdbIdSnake: String? = null,
+    @SerialName("_tmdbId")
+    val tmdbId: JsonElement? = null,
     val type: String = "",
     val name: String = "",
     @Serializable(with = AliasListSerializer::class)

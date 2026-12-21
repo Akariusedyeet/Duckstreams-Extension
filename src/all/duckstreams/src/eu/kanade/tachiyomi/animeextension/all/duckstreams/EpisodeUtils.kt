@@ -276,6 +276,7 @@ internal fun buildEpisodeList(
     includeSpecials: Boolean = false,
     episodeOffset: Int = 0,
     selectedSeason: Int? = null,
+    groupBySeason: Boolean = false,
 ): List<SEpisode> {
     val rawVideos = meta?.videos.orEmpty()
     val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
@@ -316,6 +317,8 @@ internal fun buildEpisodeList(
         ?.takeIf(String::isNotBlank)
         ?: fallback
 
+    fun seasonLabel(season: Int): String = if (season == 0) "Specials" else "Season $season"
+
     fun buildEpisode(
         video: VideoDto,
         number: Int,
@@ -324,8 +327,10 @@ internal fun buildEpisodeList(
         name: String,
         videoId: String,
         absoluteEpisode: Int? = null,
+        scanlatorLabel: String? = null,
     ): SEpisode = SEpisode.create().apply {
         this.name = name
+        this.scanlator = scanlatorLabel
         url = episodeMediaUrl(media, displaySeason, displayEpisode, videoId, absoluteEpisode)
         episode_number = number.toFloat()
         summary = video.overview ?: video.description
@@ -333,6 +338,7 @@ internal fun buildEpisodeList(
         date_upload = parseReleaseDateMillis(video.released) ?: 0L
     }
 
+    val useSeasonLocalNumbers = selectedSeason != null || groupBySeason
     val regularEpisodes = regular.mapIndexedNotNull { index, video ->
         val numbering = numberings[index]
         val number = numbering.display ?: return@mapIndexedNotNull null
@@ -356,7 +362,7 @@ internal fun buildEpisodeList(
             } else {
                 "${media.baseId}:$season:$episode"
             }
-        val displayNumber = if (selectedSeason != null) {
+        val displayNumber = if (useSeasonLocalNumbers) {
             episode.takeIf { it > 0 } ?: (index + 1)
         } else {
             number
@@ -364,9 +370,9 @@ internal fun buildEpisodeList(
         val title = episodeTitle(video, "Episode $displayNumber")
 
         // Display formatting: TV shows keep "Season S - Episode E - Title" for flat lists;
-        // inside a season view or for anime below 60 episodes, use the clean episode title.
+        // inside a season view, Dartotsu grouped view, or anime below 60 episodes, use the clean title.
         val episodeName = when {
-            selectedSeason != null -> title
+            useSeasonLocalNumbers -> title
             isAnime && regular.size >= 60 -> if (title == "Episode $number") title else "Episode $number - $title"
             isAnime -> title
             else -> {
@@ -374,11 +380,12 @@ internal fun buildEpisodeList(
                 "Season $season - Episode $displayEpisode - $title"
             }
         }
+        val label = if (useSeasonLocalNumbers) seasonLabel(season) else null
 
         if (selectedSeason != null && season != selectedSeason) {
             null
         } else {
-            buildEpisode(video, displayNumber, season, episode, episodeName, videoId, numbering.absolute)
+            buildEpisode(video, displayNumber, season, episode, episodeName, videoId, numbering.absolute, scanlatorLabel = label)
         }
     }
 
@@ -389,14 +396,14 @@ internal fun buildEpisodeList(
     // that would interrupt the continuous anime numbering. When enabled, list them after regular
     // episodes with their own season-0 playback coordinates.
     val specials = dropPlaceholderEpisodes(merged.filter { (it.season ?: 0) == 0 })
-    val nextNumber = if (selectedSeason == 0) 1 else (regularEpisodes.maxOfOrNull { it.episode_number }?.toInt() ?: 0) + 1
+    val nextNumber = if (useSeasonLocalNumbers) 1 else (regularEpisodes.maxOfOrNull { it.episode_number }?.toInt() ?: 0) + 1
     val specialEpisodes = specials.mapIndexed { index, video ->
         val season = 0
         val episode = video.episode?.takeIf { it > 0 } ?: (index + 1)
         val number = nextNumber + index
         val videoId = video.id.takeIf(String::isNotBlank) ?: "${media.baseId}:$season:$episode"
         val title = episodeTitle(video, "Special $episode")
-        val specialName = if (isAnime || selectedSeason == 0) {
+        val specialName = if (isAnime || useSeasonLocalNumbers) {
             if (title == "Special $episode" || title.startsWith("Special ", ignoreCase = true)) {
                 title
             } else {
@@ -405,7 +412,8 @@ internal fun buildEpisodeList(
         } else {
             "Season 0 - Episode $episode - $title"
         }
-        buildEpisode(video, number, season, episode, specialName, videoId, absoluteEpisode = null)
+        val label = if (useSeasonLocalNumbers) seasonLabel(0) else null
+        buildEpisode(video, number, season, episode, specialName, videoId, absoluteEpisode = null, scanlatorLabel = label)
     }
     return if (selectedSeason == 0) specialEpisodes else regularEpisodes + specialEpisodes
 }

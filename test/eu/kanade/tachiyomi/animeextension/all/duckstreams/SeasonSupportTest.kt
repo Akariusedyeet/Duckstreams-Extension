@@ -125,4 +125,43 @@ class SeasonSupportTest {
         assertEquals("TV Tokyo", ongoingWithNetwork.resolvedAuthor())
         assertEquals(eu.kanade.tachiyomi.animesource.model.SAnime.ONGOING, ongoingWithNetwork.resolvedStatus())
     }
+
+    @Test
+    fun `buildEpisodeList with groupBySeason sets scanlator and season-local numbers for Dartotsu`() {
+        val meta = MetaDto(
+            id = "tt9522300",
+            type = "series",
+            name = "Kaguya-sama: Love Is War",
+            genres = listOf("Anime", "Comedy"),
+            videos = listOf(
+                VideoDto(id = "tt9522300:0:1", title = "OVA", season = 0, episode = 1),
+                VideoDto(id = "tt9522300:1:1", title = "S1E1", season = 1, episode = 1),
+                VideoDto(id = "tt9522300:1:2", title = "S1E2", season = 1, episode = 2),
+                VideoDto(id = "tt9522300:2:1", title = "S2E1", season = 2, episode = 1),
+                VideoDto(id = "tt9522300:2:2", title = "S2E2", season = 2, episode = 2),
+            ),
+        )
+        val media = MediaUrl("series", "series", "tt9522300")
+
+        val grouped = buildEpisodeList(meta, media, includeSpecials = true, groupBySeason = true)
+        assertEquals(5, grouped.size)
+        assertEquals(listOf("Season 1", "Season 1", "Season 2", "Season 2", "Specials"), grouped.map { it.scanlator })
+        assertEquals(listOf(1f, 2f, 1f, 2f, 1f), grouped.map { it.episode_number })
+        assertTrue(grouped[2].url.contains("|e:2:1|v:tt9522300:2:1"))
+        assertTrue(grouped[4].url.contains("|e:0:1|v:tt9522300:0:1"))
+    }
+
+    @Test
+    fun `selectDeduplicatedSearchIndices collapses same tmdbId preferring unified series id`() {
+        val entries = listOf(
+            MediaUrl("series", "anime.series", "kitsu:41373") to "83121",
+            MediaUrl("series", "anime.series", "kitsu:42632") to "83121",
+            MediaUrl("series", "series", "tt9522300") to "83121",
+            MediaUrl("series", "series", "tvdb:403435") to "127164",
+            MediaUrl("series", "anime.series", "kitsu:45542") to null,
+        )
+
+        val kept = selectDeduplicatedSearchIndices(entries)
+        assertEquals(listOf(2, 3, 4), kept)
+    }
 }

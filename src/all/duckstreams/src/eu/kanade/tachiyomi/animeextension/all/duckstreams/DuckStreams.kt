@@ -385,8 +385,13 @@ abstract class DuckStreams :
         return rankByQuery(chosen, query, preferredType).distinctByIdentity()
     }
 
-    private fun List<SAnime>.distinctByIdentity(): List<SAnime> = distinctBy { anime ->
-        parseMediaUrl(anime.url)?.let(::catalogIdentityKey) ?: anime.url
+    private fun List<SAnime>.distinctByIdentity(): List<SAnime> {
+        val entries = map { anime ->
+            val media = parseMediaUrl(anime.url)
+            val tmdbId = media?.let { tmdbIdByIdentity[catalogIdentityKey(it)] }
+            media to tmdbId
+        }
+        return selectDeduplicatedSearchIndices(entries).map { this[it] }
     }
 
     private fun rankByQuery(animes: List<SAnime>, query: String, preferredType: String? = null): List<SAnime> {
@@ -451,10 +456,14 @@ abstract class DuckStreams :
         val normalizedType = catalog.validatedMediaType(type) ?: return null
         val mediaId = id.ifBlank { resolvedImdbId.orEmpty() }
         if (mediaId.isBlank()) return null
+        val media = MediaUrl(normalizedType, metadataType, mediaId)
+        tmdbId?.asText()?.trim()?.takeIf(String::isNotEmpty)?.let { normalizedTmdb ->
+            tmdbIdByIdentity[catalogIdentityKey(media)] = normalizedTmdb
+        }
 
         return SAnime.create().apply {
             title = name.ifBlank { mediaId }
-            url = mediaUrl(MediaUrl(normalizedType, metadataType, mediaId))
+            url = mediaUrl(media)
             thumbnail_url = poster
             background_url = background ?: poster
             genre = genres?.takeIf { it.isNotEmpty() }?.joinToString()
@@ -547,9 +556,17 @@ abstract class DuckStreams :
     ): List<SAnime> {
         val seasonNumbers = buildSeasonNumbers(meta, includeSpecials = includeSpecials)
             .ifEmpty { listOf(1) }
+        val isStandaloneAnimeEntry = seasonNumbers.size == 1 &&
+            ANIME_ID_PREFIX.containsMatchIn(media.baseId) &&
+            meta.singleSeasonNumber() == null &&
+            meta.name.isNotBlank()
         return seasonNumbers.map { season ->
             SAnime.create().apply {
-                title = if (season == 0) "Specials" else "Season $season"
+                title = when {
+                    season == 0 -> "Specials"
+                    isStandaloneAnimeEntry -> meta.name
+                    else -> "Season $season"
+                }
                 url = mediaUrl(media.copy(season = season, episode = null, videoId = null, absoluteEpisode = null))
                 thumbnail_url = meta.appExtras?.seasonPosters?.get(season.toString()) ?: meta.poster
                 background_url = meta.background ?: meta.poster
@@ -720,6 +737,7 @@ abstract class DuckStreams :
             includeSpecials = preferences.showSpecials,
             episodeOffset = episodeOffset,
             selectedSeason = media.season,
+            groupBySeason = media.season == null,
         )
         if (preferences.showStreamDiagnostics) {
             val absoluteCount = episodes.count { parseMediaUrl(it.url)?.absoluteEpisode != null }
@@ -1309,12 +1327,15 @@ abstract class DuckStreams :
         }
     }
 
+    private val tmdbIdByIdentity = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private fun clearSessionCaches() {
         manifestCache.clear()
         metaCache.clear()
         catalogCache.clear()
         streamCache.clear()
         subtitleCache.clear()
+        tmdbIdByIdentity.clear()
         streamManager.invalidate()
         httpCacheBypass.invalidateAll()
     }

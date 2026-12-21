@@ -139,6 +139,39 @@ internal fun mediaIdentityKey(media: MediaUrl): String = listOf(
 
 internal fun catalogIdentityKey(media: MediaUrl): String = "${media.type}|${media.baseId.trim().lowercase(Locale.ROOT)}"
 
+/**
+ * Deduplicates catalog/search entries by canonical identity and collapses multi-season series
+ * duplicates sharing the same `_tmdbId`, preferring unified non-anime-prefixed entries (`tt*`,
+ * `tvdb:*`, `tmdb:*`) over per-season `kitsu:*`/`mal:*`/`anilist:*`/`anidb:*` entries.
+ */
+internal fun selectDeduplicatedSearchIndices(entries: List<Pair<MediaUrl?, String?>>): List<Int> {
+    val winnerByTmdb = HashMap<String, Pair<Int, Boolean>>()
+    entries.forEachIndexed { index, (media, tmdbId) ->
+        if (media == null || media.type != "series") return@forEachIndexed
+        val normalizedTmdb = tmdbId?.trim()?.takeIf(String::isNotEmpty) ?: return@forEachIndexed
+        val isUnified = !ANIME_ID_PREFIX.containsMatchIn(media.baseId)
+        val existing = winnerByTmdb[normalizedTmdb]
+        if (existing == null || (isUnified && !existing.second)) {
+            winnerByTmdb[normalizedTmdb] = index to isUnified
+        }
+    }
+    val seenIdentity = HashSet<String>()
+    val result = ArrayList<Int>(entries.size)
+    entries.forEachIndexed { index, (media, tmdbId) ->
+        if (media != null && media.type == "series") {
+            val normalizedTmdb = tmdbId?.trim()?.takeIf(String::isNotEmpty)
+            if (normalizedTmdb != null && winnerByTmdb[normalizedTmdb]?.first != index) {
+                return@forEachIndexed
+            }
+        }
+        val key = media?.let(::catalogIdentityKey)
+        if (key == null || seenIdentity.add(key)) {
+            result.add(index)
+        }
+    }
+    return result
+}
+
 internal fun metaCacheKey(manifestUrl: String, metadataType: String, id: String): String = listOf(
     "meta",
     manifestUrl,

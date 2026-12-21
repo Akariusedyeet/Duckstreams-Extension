@@ -150,18 +150,4 @@ class SeasonSupportTest {
         assertTrue(grouped[2].url.contains("|e:2:1|v:tt9522300:2:1"))
         assertTrue(grouped[4].url.contains("|e:0:1|v:tt9522300:0:1"))
     }
-
-    @Test
-    fun `selectDeduplicatedSearchIndices collapses same tmdbId preferring unified series id`() {
-        val entries = listOf(
-            MediaUrl("series", "anime.series", "kitsu:41373") to "83121",
-            MediaUrl("series", "anime.series", "kitsu:42632") to "83121",
-            MediaUrl("series", "series", "tt9522300") to "83121",
-            MediaUrl("series", "series", "tvdb:403435") to "127164",
-            MediaUrl("series", "anime.series", "kitsu:45542") to null,
-        )
-
-        val kept = selectDeduplicatedSearchIndices(entries)
-        assertEquals(listOf(2, 3, 4), kept)
-    }
 }

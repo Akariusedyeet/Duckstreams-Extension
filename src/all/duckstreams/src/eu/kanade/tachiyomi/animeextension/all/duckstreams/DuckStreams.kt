@@ -385,13 +385,8 @@ abstract class DuckStreams :
         return rankByQuery(chosen, query, preferredType).distinctByIdentity()
     }
 
-    private fun List<SAnime>.distinctByIdentity(): List<SAnime> {
-        val entries = map { anime ->
-            val media = parseMediaUrl(anime.url)
-            val tmdbId = media?.let { tmdbIdByIdentity[catalogIdentityKey(it)] }
-            media to tmdbId
-        }
-        return selectDeduplicatedSearchIndices(entries).map { this[it] }
+    private fun List<SAnime>.distinctByIdentity(): List<SAnime> = distinctBy { anime ->
+        parseMediaUrl(anime.url)?.let(::catalogIdentityKey) ?: anime.url
     }
 
     private fun rankByQuery(animes: List<SAnime>, query: String, preferredType: String? = null): List<SAnime> {
@@ -456,14 +451,10 @@ abstract class DuckStreams :
         val normalizedType = catalog.validatedMediaType(type) ?: return null
         val mediaId = id.ifBlank { resolvedImdbId.orEmpty() }
         if (mediaId.isBlank()) return null
-        val media = MediaUrl(normalizedType, metadataType, mediaId)
-        tmdbId?.asText()?.trim()?.takeIf(String::isNotEmpty)?.let { normalizedTmdb ->
-            tmdbIdByIdentity[catalogIdentityKey(media)] = normalizedTmdb
-        }
 
         return SAnime.create().apply {
             title = name.ifBlank { mediaId }
-            url = mediaUrl(media)
+            url = mediaUrl(MediaUrl(normalizedType, metadataType, mediaId))
             thumbnail_url = poster
             background_url = background ?: poster
             genre = genres?.takeIf { it.isNotEmpty() }?.joinToString()
@@ -1327,15 +1318,12 @@ abstract class DuckStreams :
         }
     }
 
-    private val tmdbIdByIdentity = java.util.concurrent.ConcurrentHashMap<String, String>()
-
     private fun clearSessionCaches() {
         manifestCache.clear()
         metaCache.clear()
         catalogCache.clear()
         streamCache.clear()
         subtitleCache.clear()
-        tmdbIdByIdentity.clear()
         streamManager.invalidate()
         httpCacheBypass.invalidateAll()
     }

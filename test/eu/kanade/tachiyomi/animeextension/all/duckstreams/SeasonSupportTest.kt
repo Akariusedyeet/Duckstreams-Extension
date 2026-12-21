@@ -149,5 +149,14 @@ class SeasonSupportTest {
         assertEquals(listOf(1f, 2f, 1f, 2f, 1f), grouped.map { it.episode_number })
         assertTrue(grouped[2].url.contains("|e:2:1|v:tt9522300:2:1"))
         assertTrue(grouped[4].url.contains("|e:0:1|v:tt9522300:0:1"))
+        assertEquals("S1E1", grouped[0].name)
+
+        val anymex = buildEpisodeList(meta, media, includeSpecials = true, groupBySeason = true, anymexSeasonsHack = true)
+        assertEquals(
+            listOf("S1 E1 - S1E1", "S1 E2 - S1E2", "S2 E1 - S2E1", "S2 E2 - S2E2", "S0 E1 - OVA"),
+            anymex.map { it.name },
+        )
+        assertEquals(listOf("Season 1", "Season 1", "Season 2", "Season 2", "Specials"), anymex.map { it.scanlator })
+        assertEquals(listOf(1f, 2f, 1f, 2f, 1f), anymex.map { it.episode_number })
     }
 }
